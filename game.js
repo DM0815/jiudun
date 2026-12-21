@@ -18,7 +18,11 @@ const escapeText = value => String(value).replaceAll('&','&amp;').replaceAll('<'
 const main = $('main');
 const appKey = 'deep-blue-v1';
 let state;
-try { state = JSON.parse(localStorage.getItem(appKey)); } catch {}
+let saved;
+try {
+  saved = localStorage.getItem(appKey);
+  state = JSON.parse(saved);
+} catch {}
 state ||= { logs: [], done: {}, sound: true };
 let site = lookup.get(state.site) || featured[0];
 let gear = ['tank', 'lamp', 'reel'];
@@ -33,7 +37,16 @@ function notify(message) {
 function save() {
   state.site = site.id;
   state.dive = dive;
-  try { localStorage.setItem(appKey, JSON.stringify(state)); }
+  try {
+    const latest = localStorage.getItem(appKey);
+    if (latest !== saved) {
+      location.reload();
+      return;
+    }
+    const next = JSON.stringify(state);
+    localStorage.setItem(appKey, next);
+    saved = next;
+  }
   catch { notify('浏览器禁止存储，进度仅在本次打开时保留'); }
 }
 
