@@ -8,7 +8,9 @@ function countryName(code, lang = language) {
 }
 
 function inferKind(type, name) {
-  const explicit = type.split(/[;:]/).find(tag => Object.hasOwn(environments, tag));
+  const tags = type.split(/[;:]/);
+  if (tags.includes('wreck')) return 'wreck';
+  const explicit = tags.find(tag => Object.hasOwn(environments, tag));
   if (explicit) return explicit;
   const hints = (type + ' ' + name).toLowerCase();
   if (/wreck|épave|wrack|沉船/.test(hints)) return 'wreck';
