@@ -252,9 +252,11 @@ function takeAction(p, d, index) {
   if (d.step === 0) d.ended = '安全出水';
   if (!d.returning && d.step === 2) d.event = 'hazard';
   if (!d.returning && d.step === 3) d.event = ['cold', 'light', 'buddy'][d.seed % 3];
-  if (d.returning && d.step === 2) {
-    if (d.route === 1 && !d.gear.includes('reel')) d.event = 'trap';
-    else if (d.seed % 2 === 0) d.event = ['light', 'buddy', 'cold'][d.seed % 3];
+  if (d.returning && d.step === 1 && d.route === 1 && !d.gear.includes('reel')) {
+    d.event = 'trap';
+  }
+  if (d.returning && d.step === 2 && (d.route === 0 || d.gear.includes('reel')) && d.seed % 2 === 0) {
+    d.event = ['light', 'buddy', 'cold'][d.seed % 3];
   }
 }
 
