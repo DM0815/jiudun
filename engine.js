@@ -366,7 +366,8 @@ function takeAction(p, d, index) {
     const incidents = ['cold', 'light', 'valve', 'buoyancy', 'mask', 'valve'];
     d.event = d.pace === 'fast' ? 'buoyancy' : incidents[d.seed % incidents.length];
   }
-  if (d.returning && d.step === 1 && d.route === 1 && !d.gear.includes('reel')) {
+  if (d.returning && d.step === 1 && d.route === 1 && !d.gear.includes('reel') &&
+      !d.history.some(label => label === '搜索替代路线' || label === '沿狭缝穿过')) {
     d.event = 'trap';
   }
   if (d.returning && d.step === 2 && (d.route === 0 || d.gear.includes('reel')) && d.seed % 2 === 0) {
