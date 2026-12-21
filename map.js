@@ -4,11 +4,13 @@ function countryName(code) {
 }
 
 function inferKind(type, name) {
+  const explicit = type.split(/[;:]/).find(tag => Object.hasOwn(environments, tag));
+  if (explicit) return explicit;
   const hints = (type + ' ' + name).toLowerCase();
   if (/wreck|épave|wrack|沉船/.test(hints)) return 'wreck';
   if (/cave|cavern|speleology|cenote|grotte|grotto|cueva/.test(hints)) return 'cave';
   if (/archaeology|archeology|ruins/.test(hints)) return 'ruin';
-  if (/lake|quarry|lac |see\b|gravière/.test(hints)) return 'lake';
+  if (/\blake\b|quarry|\blac |see\b|gravière/.test(hints)) return 'lake';
   if (/wall|pinnacle|drop.off/.test(hints)) return 'wall';
   if (/reef|coral|récif|arrecife/.test(hints)) return 'reef';
   return 'sea';
