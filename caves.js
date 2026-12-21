@@ -130,11 +130,40 @@ function cavePosition(cave, d) {
   return nearest;
 }
 
+function clearSwim(cave, from, to) {
+  if (cave.discs.some(disc => insideDisc(disc, from) && insideDisc(disc, to))) return true;
+
+  // Intersect each disc with the swim segment and merge the covered intervals.
+  // Sampling at fixed steps would miss thin walls between adjacent passages.
+  const length = distance(from, to);
+  if (!length) return false;
+  const dx = (to.x - from.x) / length;
+  const dy = (to.y - from.y) / length;
+  const intervals = [];
+  for (const disc of cave.discs) {
+    const x = disc.x - from.x, y = disc.y - from.y;
+    const along = x * dx + y * dy;
+    const across = x * dy - y * dx;
+    if (Math.abs(across) > disc.r) continue;
+    const halfChord = Math.sqrt(disc.r ** 2 - across ** 2);
+    if (along + halfChord < 0 || along - halfChord > length) continue;
+    intervals.push([along - halfChord, along + halfChord]);
+  }
+  intervals.sort((a, b) => a[0] - b[0]);
+  let covered = 0;
+  for (const [start, end] of intervals) {
+    if (start > covered + 1e-9) return false;
+    covered = Math.max(covered, end);
+    if (covered >= length - 1e-9) return true;
+  }
+  return false;
+}
+
 function reachableLinePoint(cave, d) {
   if (d.reel.attached === null) return null;
   const near = nearestPoint(cave.lines[d.reel.attached], d);
   if (near.distance > 5) return null;
-  return cave.discs.some(disc => insideDisc(disc, d) && insideDisc(disc, near)) ? near : null;
+  return clearSwim(cave, d, near) ? near : null;
 }
 
 function caveReturnPath(cave, d) {

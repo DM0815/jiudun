@@ -9,7 +9,7 @@ const source = ['data/locations.js', 'data/expeditions.js', 'data/caves.js', 'ca
 const api = vm.runInThisContext(`(() => {
   ${source}
   return { sites, profile, liveActions, beginTask, advance, startDive, score, scene, conditions,
-    returnGas, restoreDive, startingCash, checkout, useSupply, payout, loadout, handleReel, inWater, switchTank, mainPressure, cavePosition };
+    returnGas, restoreDive, startingCash, checkout, useSupply, payout, loadout, handleReel, inWater, switchTank, mainPressure, cavePosition, followTarget };
 })()`);
 const { sites, profile, liveActions, beginTask, advance, startDive, score, scene, conditions,
   returnGas, restoreDive, startingCash, checkout, useSupply, payout, loadout, handleReel, inWater, switchTank, mainPressure, cavePosition } = api;
@@ -312,6 +312,28 @@ test('逐洞核查剖面、线轮二次固定、接线存档、循线返航与�
       assert.equal(d.ended, '安全出水', site.name);
     }
   }
+});
+
+test('Goul de la Tannerie 跨相邻水域可循线，窄岩壁仍会阻挡', () => {
+  const site = sites.find(s => s.name === 'Goul de la Tannerie');
+  const p = profile(site);
+  const d = startDive(site, []);
+  d.reel.attached = 0;
+  d.x = 3;
+  d.y = 18.5;
+  const target = api.followTarget(p.cave, d);
+  assert.ok(target && target.distance < 5);
+  followBack(p, d);
+  const marker = p.cave.lines[0][0];
+  assert.ok(Math.hypot(d.x - marker.x, d.y - marker.y) < 1);
+
+  // Farther down the same line a thin rock lip interrupts the 4.71-unit swim.
+  d.x = 34;
+  d.y = 16.5;
+  assert.ok(inWater(p.cave, d));
+  assert.ok(cavePosition(p.cave, d).distance < 5);
+  assert.equal(inWater(p.cave, { x: 33.91, y: 16.34 }), false);
+  assert.equal(api.followTarget(p.cave, d), null);
 });
 
 test('九顿交汇处的返程估算跟随已接主线，离线后按所在洞道计算', () => {
