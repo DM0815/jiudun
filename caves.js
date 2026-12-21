@@ -224,18 +224,20 @@ function followTarget(cave, d) {
 
 function swimCave(cave, d, x, y) {
   const next = { x: Math.max(-50, Math.min(50, x)), y };
-  if (!inWater(cave, next)) {
+  const blocked = !clearSwim(cave, d, next);
+  if (blocked) {
     // Slide along a wall, never project a swimmer across a rock barrier.
-    if (inWater(cave, {x: next.x, y: d.y})) next.y = d.y;
-    else if (inWater(cave, {x: d.x, y: next.y})) next.x = d.x;
-    else return;
+    if (next.x !== d.x && clearSwim(cave, d, {x: next.x, y: d.y})) next.y = d.y;
+    else if (clearSwim(cave, d, {x: d.x, y: next.y})) next.x = d.x;
+    else return true;
   }
-  if (!moveReel(cave, d, next)) return;
+  if (!moveReel(cave, d, next)) return false;
   d.x = next.x;
   d.y = next.y;
   const nearest = cavePosition(cave, d);
   d.progress = nearest.progress;
   d.route = nearest.route;
+  return blocked;
 }
 
 function initialReel(gear) {

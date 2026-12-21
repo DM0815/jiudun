@@ -66,7 +66,7 @@ function frame(page, background, title = '') {
   document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
   document.title = language === 'zh' ? '深潜禁区 · 全球潜水模拟器' : 'Deep Limit · World Dive Simulator';
   document.body.className = page;
-  $('#backdrop').classList.remove('murky');
+  $('#backdrop').classList.remove('murky', 'blackout');
   $('#backdrop').style.backgroundPosition = '';
   $('#backdrop').style.backgroundImage = background ? 'url("assets/' + background + '.webp")' : '';
   $('header').innerHTML = `${title ? `<button data-do="back" class="back">${icon('back')}${title}</button>` : ''}
@@ -234,7 +234,7 @@ function flowLabel(p) {
 }
 
 let animation;
-const keys = new Set();
+const keys = new Map();
 let destination;
 let lastSave = 0;
 
@@ -255,12 +255,19 @@ function diveScreen() {
   const p = profile(site);
   const d = dive;
   const en = language === 'en';
+  const touch = matchMedia('(pointer: coarse)').matches;
   frame('dive', scene(site, d), t('保存并返回'));
   main.innerHTML = `<div class="liveHud">
     <div class="diveSite">${escapeText(siteName(site))}</div>
     <section class="hud">${Object.entries(stats).map(([key, label]) =>
       `<div id="meter-${key}">${t(label)} <strong></strong><div class="meter"><i></i></div></div>`).join('')}</section>
     <div class="readings"><strong id="depth"></strong><span id="elapsed"></span><span id="gas"></span><span id="water"></span><span id="equipment"></span></div>
+    <div class="trim">
+      <div class="trimStatus"><span id="motion"></span><span id="lift"></span></div>
+      <button data-do="trim" data-key="q">${t('排气')} ↓ Q</button>
+      <button data-do="trim" data-key="n">${t('悬停')} N</button>
+      <button data-do="trim" data-key="e">${t('充气')} ↑ E</button>
+    </div>
   </div>
   <div id="waterway">
     <canvas id="course"></canvas>
@@ -271,7 +278,13 @@ function diveScreen() {
       `<div class="lane" style="left:${50+x/1.2}%;top:${.86*z*100/p.depth}%">${t(label)}</div>`).join('') :
       `<div class="lane left">${t(p.routes[0])}</div><div class="lane right">${t(p.routes[1])}</div>`}
     ${p.cave ? `<small class="scale">${t(p.cave.practice ? '虚构练习场' : '资料推演剖面')}</small>` : ''}
-    <div class="swimmer"><img src="assets/swimmer.webp" alt=""></div>
+    <div class="beam"></div>
+    <div class="swimmer">
+      <img src="assets/swimmer.webp" alt="">
+      <i class="fin upper"></i><i class="fin lower"></i>
+      <i class="grip"></i>
+    </div>
+    <div class="reticle" hidden></div>
   </div>
   <section class="console">
     ${p.cave ? '<div class="lineStatus"></div>' : ''}
@@ -284,13 +297,14 @@ function diveScreen() {
       ${d.gear.includes('tank') ? '<button data-do="tank"></button>' : ''}
       ${['heat','cell','pack'].filter(id => d.gear.includes(id) && !(id === 'heat' && d.heatUsed)).map(id =>
         `<button data-do="use" data-key="${id}">${t(equipment[id].name)}</button>`).join('')}
-      <small>${en ? 'WASD / arrows or tap to swim' : 'WASD / 方向键或点按水域游动'}</small>
+      <small>${t(touch ? '点按水域游动，点「悬停」稳住身体' : 'WASD / 方向键 · 松开滑行，或点按水域')}</small>
     </div>
   </section>
   ${d.paused ? `<div class="paused"><section class="panel">
     <b>${escapeText(siteName(site))} · ${en ? 'Paused' : '已暂停'}</b>
     <h2>${actionText('拍摄' + p.target)}</h2>
-    <p>${en ? 'Swim with WASD, arrow keys or tap a destination. Follow the passages. Approach the camera marker, take the photo and return to the exit. Press 1 or 2 to choose an action. Gas drains even when you stop.' : '用 WASD、方向键或点击水域游动。沿可通行的水域探索，靠近相机标记拍照，再游回上方出口。按数字键或点击处理状况。原地停留也会耗气。'}</p>
+    <p>${t('轻按方向键蹬水，长按连续踢蹼，松开滑行。也可点按水域游动。按 Q 排气下沉，E 充气上浮，N 调平并悬停。充气和抵抗水流都会耗气。')}</p>
+    <p>${t('靠近目标，等取景框变绿再按空格拍摄。拍完沿原路返回出口。按数字键或点击按钮处理状况。')}</p>
     ${p.cave ? `<p>${t('在出口固定线轮，潜入后二次固定，游到金色圆环连接主线。按 G 循线返航，在原接点按 F 解开，再按 G 沿青线回收，最后按 F 收好线轮。')}</p>${sectionInfo(p)}` : ''}
     ${cta('pause',t('继续潜水'))}</section></div>` : ''}`;
   previewSection(p);
@@ -299,6 +313,10 @@ function diveScreen() {
   field.classList.toggle('cavern', !!p.cave);
   const canvas = $('#course');
   const diver = $('.swimmer');
+  const grip = $('.grip');
+  const beam = $('.beam');
+  const reticle = $('.reticle');
+  const trimButtons = document.querySelectorAll('.trim button');
   const point = event => {
     if (d.paused || d.busy) return;
     const rect = field.getBoundingClientRect();
@@ -307,6 +325,7 @@ function diveScreen() {
       x: Math.max(-50, Math.min(50, ((event.clientX - rect.left) / rect.width - .5) * 120)),
       y: Math.max(0, Math.min(100, ((event.clientY - rect.top) / rect.height - .07) * 100 / .86)),
     };
+    if (!d.extra && distance(destination, p.subject) < 3) destination = p.subject;
   };
   field.onpointerdown = event => {
     field.setPointerCapture(event.pointerId);
@@ -321,12 +340,15 @@ function diveScreen() {
     marker.style.top = (7 + point.y * .86) + '%';
   }
   locate('.side', p.cave?.survey || {x:p.surveyX, y:63});
-  locate('.shot', p.cave?.target || {x:p.drift, y:96});
+  locate('.shot', p.subject);
+  locate('.reticle', p.subject);
+  let lastBreath = d.breath;
   let last = performance.now();
   let previousCommands = '';
   let previousScene;
   function update(now) {
     if (d !== dive || document.body.className !== 'dive') return;
+    const before = d.seconds;
     let elapsed = Math.min(1, (now - last) / 1000);
     last = now;
     const dx = Number(keys.has('d') || keys.has('arrowright')) - Number(keys.has('a') || keys.has('arrowleft'));
@@ -334,9 +356,13 @@ function diveScreen() {
     if (dx || dy) destination = null;
     while (!d.paused && elapsed > 0 && !d.ended) {
       const seconds = Math.min(.05, elapsed);
-      if (destination && Math.hypot(destination.x - d.x, destination.y - d.y) < .6) destination = null;
-      advance(p, d, destination ? destination.x - d.x : dx, destination ? destination.y - d.y : dy, seconds);
+      if (destination && distance(d, destination) < .25 && lineLength(p, d, destination) < .4) destination = null;
+      advance(p, d, dx, dy, seconds, destination);
       elapsed -= seconds;
+    }
+    // Even a tap released between animation frames should produce one short kick.
+    for (const [key, input] of keys) {
+      if (input.released && now >= input.until) keys.delete(key);
     }
     if (d.ended) {
       finish();
@@ -351,10 +377,16 @@ function diveScreen() {
       $('#backdrop').style.backgroundImage = 'url("assets/' + background + '.webp")';
       previousScene = background;
     }
-    $('#backdrop').classList.toggle('murky', d.cloud || d.event === 'mask');
     $('#backdrop').style.backgroundPosition = (50 + d.x * .45) + '% ' + d.y + '%';
     const depth = swimDepth(p, d);
     const water = conditions(p, d, depth);
+    const blackout = !water.visibility;
+    field.classList.toggle('obscured', blackout || water.murk > .25);
+    field.classList.toggle('blackout', blackout);
+    $('#backdrop').classList.toggle('murky', water.murk > .25);
+    $('#backdrop').classList.toggle('blackout', blackout);
+    if (d.breath < lastBreath && state.sound && !d.paused) exhaleSound();
+    lastBreath = d.breath;
     const gas = returnGas(p, d);
     $('#depth').textContent = depth.toFixed(1) + ' m';
     $('#elapsed').textContent = d.minutes.toFixed(1) + ' min';
@@ -369,9 +401,16 @@ function diveScreen() {
     status.push(t('备用灯') + ' ×' + d.backups);
     if (d.heating) status.push(t('供热') + ' ' + Math.ceil(d.heating) + ' s');
     $('#equipment').textContent = status.join(' · ');
+    const buoyancy = lift(p, d);
+    $('#lift').textContent = t(Math.abs(buoyancy) < .08 ? '中性浮力' : buoyancy > 0 ? '正浮力 ↑' : '负浮力 ↓');
+    $('#motion').textContent = t(motionLabel(d));
+    for (const button of trimButtons) {
+      button.disabled = !!d.busy || d.paused;
+      if (button.dataset.key === 'n') button.setAttribute('aria-pressed', d.hovering);
+    }
     $('#gas').textContent = t('返程基础耗气') + ' ≈ ' + gas;
     $('#gas').classList.toggle('danger', d.gas <= gas + 10);
-    $('#water').textContent = water.temp + ' °C · ' + water.pressure.toFixed(1) + ' ATA · ' + water.litres + ' L/min · ' +
+    $('#water').textContent = water.temp + ' °C · ' + water.pressure.toFixed(1) + ' ATA · ' + (d.litres ?? water.litres) + ' L/min · ' +
       (en ? 'Vis ' : '能见度 ') + water.visibility + ' m · ' + (current(p,d) > 0 ? '→' : '←') + ' ' + flowLabel(p);
     for (const key of Object.keys(stats)) {
       const meter = $('#meter-' + key);
@@ -383,18 +422,50 @@ function diveScreen() {
     $('.exit').hidden = d.y < 9 && Math.abs(d.x) < 12;
     diver.style.left = (50 + d.x / 1.2) + '%';
     diver.style.top = (7 + d.y * .86) + '%';
-    diver.style.transform = `translate(-50%,-50%) scaleX(${d.facing})`;
+    const pitch = swimPitch(d);
+    diver.style.transform = `translate(-50%,-50%) rotateY(${d.facing < 0 ? 180 : 0}deg) rotate(${pitch}rad)`;
+    diver.style.setProperty('--kick', (kickBeat(d) * 9) + 'deg');
+    const nearby = interaction(p, d);
     $('.side').hidden = d.survey || (p.cave && distance(p.cave.survey,p.cave.target) < 12);
-    $('.shot').hidden = d.extra || interaction(p, d) === 'photo';
+    $('.shot').hidden = d.extra || nearby === 'photo' || d.task?.type === 'photo';
     $('.shot span').textContent = d.photo ? '+¥120' : t('目标');
-    drawCourse(canvas, p, d);
+    const focus = d.task?.type === 'photo' ? 1 : d.focus;
+    reticle.hidden = nearby !== 'photo' && !focus;
+    reticle.classList.toggle('locked', focus >= 1);
+    reticle.style.setProperty('--focus', (focus * 360) + 'deg');
+    const width = diver.offsetWidth;
+    const hand = grip.getBoundingClientRect();
+    const bounds = canvas.getBoundingClientRect();
+    let reach = width * Math.min(1.45, .3 + .1 * water.visibility);
+    let offset;
+    if (focus) {
+      // The lamp is at the hand, and each screen scales the two section axes differently.
+      const box = reticle.getBoundingClientRect();
+      offset = { x: box.left + box.width / 2 - hand.left, y: box.top + box.height / 2 - hand.top };
+      reach = Math.max(reach, Math.hypot(offset.x, offset.y) * 1.5);
+    }
+    aimLamp(d, d.seconds - before, offset);
+    beam.style.left = (hand.left - bounds.left) + 'px';
+    beam.style.top = (hand.top - bounds.top) + 'px';
+    beam.style.width = reach + 'px';
+    beam.style.transform = `translateY(-50%) rotate(${d.lampAngle}rad)`;
+    drawCourse(canvas, p, d, water, width, pitch);
     let message = d.photo ? (en ? 'Return to the exit ↑' : '影像已保存，游回上方出口 ↑') : actionText('拍摄' + p.target);
-    if (interaction(p,d) === 'extra') message = t(p.jiudun
+    if (nearby === 'extra') message = t(p.jiudun
       ? '快门落下，岩缝里还有一盏橙灯。是上次考察遗留的记录仪。'
       : '照片已经存入相机。现在有机会测绘周围的全景，但要消耗更多资源。');
     if (p.cave && !d.departed && !d.reel.nodes.length) message += en ? ' · F to tie off' : ' · 按 F 固定线轮';
     else if (p.cave && !d.reel.secondary && d.reel.nodes.length && !d.reel.recovering) message = t('潜入后按 F 二次固定，再到金色圆环接主线。');
     else if (!d.departed) message += en ? ' · Swim down to begin ↓' : ' · 向下游动 ↓';
+    if (water.murk > .25) message = t('泥沙遮挡 · 停踢等待或沿线撤回');
+    if (nearby === 'photo') {
+      const frame = viewfinder(p, d, water);
+      let prompt = '保持稳定，正在对焦';
+      if (frame.hint) prompt = frame.hint;
+      else if (frame.moving) prompt = touch ? '点「悬停」稳住身体' : '松开方向键，按 N 悬停';
+      else if (d.focus >= 1) prompt = touch ? '已对焦 · 点下方按钮拍摄' : '已对焦 · 空格或点按拍摄';
+      message = t('目标距离') + ' ' + frame.range.toFixed(1) + ' m · ' + t(prompt);
+    }
     if (d.leak) message = (en ? 'Active leak · ' : '持续漏气 · ') + message;
     if (d.event) message = t(encounter(p, d).story);
     if (d.task) message = (d.task.type === 'exit' ? t('完成模拟减压停留') : actionText(d.task.label)) + ' · ' + d.busy.toFixed(1) + ' s';
@@ -416,9 +487,9 @@ function diveScreen() {
     const guidance = $('.guidance');
     if (guidance.textContent !== message) guidance.textContent = message;
     $('.guidance').classList.toggle('warning', !!d.event || d.leak);
-    const commands = liveActions(p,d).map(({ label, cost }, index) => {
+    const commands = liveActions(p,d).map(({ label, cost, type, disabled }, index) => {
       const impacts = Object.entries(stats).filter(([k]) => cost[k]).map(([k,name]) => t(name) + (cost[k] > 0 ? ' −' : ' +') + Math.abs(cost[k]));
-      return `<button data-do="act" data-index="${index}">${index+1} · ${actionText(label)}
+      return `<button data-do="act" data-kind="${type}" data-index="${index}" ${disabled ? 'disabled' : ''}>${index+1} · ${actionText(label)}
         <small>${[cost.seconds + ' s', ...impacts].join(' · ')}</small></button>`;
     }).join('');
     if (commands !== previousCommands) {
@@ -428,6 +499,15 @@ function diveScreen() {
     if (!d.paused) animation = requestAnimationFrame(update);
   }
   update(last);
+}
+
+function motionLabel(d) {
+  if (d.busy) return '作业中';
+  if (d.following) return '循线返航';
+  if (d.stroke) return d.pace === 'fast' ? '加速踢蹼' : '踢蹼';
+  if (Math.hypot(d.vx, d.vy) > .45) return '滑行';
+  if (!d.y && !d.hovering) return '水面';
+  return d.hovering ? '悬停' : '随流漂移';
 }
 
 const limestone = new Image();
@@ -567,7 +647,7 @@ function drawLines(ctx, cave, d, x, y, ratio) {
   }
 }
 
-function drawCourse(canvas, p, d) {
+function drawCourse(canvas, p, d, water, diverWidth, pitch) {
   const ratio = Math.min(2, devicePixelRatio);
   const w = Math.round(canvas.clientWidth * ratio);
   const h = Math.round(canvas.clientHeight * ratio);
@@ -591,13 +671,6 @@ function drawCourse(canvas, p, d) {
     ctx.fillStyle = light;
     ctx.fillRect(0,0,w,h);
     drawLines(ctx,p.cave,d,x,y,ratio);
-    if (d.cloud || d.event === 'mask' || d.event === 'light') {
-      const fog = ctx.createRadialGradient(x(d.x), y(d.y), 0, x(d.x), y(d.y), w*.22);
-      fog.addColorStop(0, '#00132211');
-      fog.addColorStop(1, d.cloud ? '#405158dc' : '#000914dc');
-      ctx.fillStyle = fog;
-      ctx.fillRect(0,0,w,h);
-    }
   } else {
     drawRidge(ctx,p,d,x,y,w,h,ratio);
   }
@@ -607,6 +680,7 @@ function drawCourse(canvas, p, d) {
     ctx.strokeStyle = '#ffca54';
     ctx.stroke();
   }
+  drawWaterEffects(ctx, d, water, x, y, ratio, diverWidth * ratio, pitch);
 }
 
 function drawRidge(ctx,p,d,x,y,w,h,ratio) {
@@ -723,6 +797,12 @@ document.addEventListener('click', async event => {
       switchTank(profile(site), dive);
       save();
       break;
+    case 'trim':
+      if (dive.paused || dive.busy) break;
+      if (key === 'n') clearDirection();
+      adjustTrim(profile(site), dive, { q: -1, n: 0, e: 1 }[key]);
+      save();
+      break;
     case 'follow':
       if (dive.paused) break;
       clearDirection();
@@ -818,15 +898,25 @@ document.addEventListener('keydown', event => {
   if (key === 'f' && !event.repeat) $('[data-do="line"]')?.click();
   if (key === 'p' && !event.repeat) pauseDive(!dive.paused);
   if (dive.paused) return;
+  if (key === ' ' && $('[data-kind="photo"]')) {
+    event.preventDefault();
+    if (!event.repeat) $('[data-kind="photo"]').click();
+  }
+  if (['q', 'n', 'e'].includes(key) && !event.repeat) {
+    $(`[data-do="trim"][data-key="${key}"]`).click();
+  }
   if (['arrowup','arrowdown','arrowleft','arrowright','w','a','s','d'].includes(key)) {
     event.preventDefault();
-    keys.add(key);
+    if (!event.repeat) keys.set(key, { until: performance.now() + 150, released: false });
   }
   if (/^[1-4]$/.test(key) && !event.repeat) {
     document.querySelectorAll('[data-do="act"]')[Number(key) - 1]?.click();
   }
 });
-document.addEventListener('keyup', event => keys.delete(event.key.toLowerCase()));
+document.addEventListener('keyup', event => {
+  const input = keys.get(event.key.toLowerCase());
+  if (input) input.released = true;
+});
 window.addEventListener('blur', () => pauseDive(true));
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) pauseDive(true);

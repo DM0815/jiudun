@@ -9,19 +9,31 @@ const source = ['data/locations.js', 'data/expeditions.js', 'data/caves.js', 'ca
 const api = vm.runInThisContext(`(() => {
   ${source}
   return { sites, profile, liveActions, beginTask, advance, startDive, score, scene, conditions,
-    returnGas, restoreDive, startingCash, checkout, useSupply, payout, loadout, handleReel, inWater, switchTank, mainPressure, cavePosition, followTarget };
+    returnGas, restoreDive, startingCash, checkout, useSupply, payout, loadout, handleReel, inWater, switchTank, mainPressure, cavePosition, followTarget,
+    adjustTrim, lineLength, swimDepth, viewfinder, lift, clearSwim, aimLamp };
 })()`);
 const { sites, profile, liveActions, beginTask, advance, startDive, score, scene, conditions,
   returnGas, restoreDive, startingCash, checkout, useSupply, payout, loadout, handleReel, inWater, switchTank, mainPressure, cavePosition } = api;
 
 function act(p, d, index = 0) {
-  assert.ok(liveActions(p, d)[index]);
+  const action = liveActions(p, d)[index];
+  assert.ok(action && !action.disabled);
   beginTask(p, d, index);
   while (d.busy && !d.ended) {
     const before = d.gas;
     advance(p, d, 0, 0, .05);
     assert.ok(d.gas < before);
   }
+}
+
+function photograph(p, d) {
+  for (let i = 0; i < 100 && api.lineLength(p, d, p.subject) > .5; i++) {
+    advance(p, d, 0, 0, .05, p.subject);
+  }
+  api.adjustTrim(p, d, 0);
+  for (let i = 0; i < 160 && d.focus < 1 && !d.ended; i++) advance(p, d, 0, 0, .05);
+  assert.equal(d.focus, 1, d.siteId + ' ' + [d.x, d.y, d.ended]);
+  act(p, d);
 }
 
 function swimTo(p, d, x, y) {
@@ -45,6 +57,8 @@ function surface(p, d, side) {
       if (point.along < position.along) swimTo(p, d, point.x, point.y);
     }
   } else {
+    // Cross below the ridge before ascending, or a cross-current can carry us into the other lane.
+    if (d.y > 72 && d.x * side < 0) swimTo(p, d, side * 12, 72);
     swimTo(p, d, side * 30, 46);
     swimTo(p, d, 0, 0);
   }
@@ -62,7 +76,7 @@ function play(site, seed, route = 1, gear = ['tank', 'lamp', 'reel'], extra = fa
     swimTo(p, d, side * 30, 46);
     swimTo(p, d, p.drift, 96);
   }
-  if (!d.ended) act(p, d);
+  if (!d.ended) photograph(p, d);
   if (!d.ended && extra) act(p, d);
   surface(p, d, side);
   return d;
@@ -174,11 +188,102 @@ test('悬停耗气、暂停冻结、脚蹼加速和深度影响', () => {
   for (const player of [d, fast, fins]) advance(p, player, 0, 1, .1);
   assert.ok(fast.y > fins.y && fins.y > d.y);
   assert.ok(fast.nerve < d.nerve && fast.gas < d.gas);
+  assert.ok(fast.litres > d.litres && fast.breath > d.breath);
   const base = conditions(p, d, 30);
   assert.ok(base.litres > conditions(p, d, 10).litres);
   assert.equal(base.temp, 21);
   assert.ok(conditions(p, { ...d, warmth: 10 }, 30).litres > base.litres);
   assert.ok(conditions(p, { ...d, nerve: 10 }, 30).litres > base.litres);
+});
+
+test('短踢按米换算，松开滑行、反向制动，悬停和调节浮力消耗当前气源', () => {
+  const site = sites[0], p = profile(site);
+  const shallow = sites.find(s => s.depth === 5);
+  const lake = profile(shallow);
+  const d = startDive(site, ['tank']);
+  const other = startDive(shallow, ['tank']);
+  for (let i = 0; i < 20; i++) {
+    advance(p, d, 0, 1, .05);
+    advance(lake, other, 0, 1, .05);
+  }
+  const depth = api.swimDepth(p, d);
+  assert.ok(depth > .4 && Math.abs(depth - api.swimDepth(lake, other)) < .05);
+  const speed = d.vy;
+  advance(p, d, 0, 0, .1);
+  assert.ok(api.swimDepth(p, d) > depth && d.vy > 0 && d.vy < speed);
+  advance(p, d, 0, -1, .05);
+  assert.ok(d.vy > 0);
+  advance(p, d, 0, -1, .3);
+  assert.ok(d.vy < 0);
+  switchTank(p, d);
+  const main = mainPressure(d), reserve = d.stageBar;
+  api.adjustTrim(p, d, 1);
+  assert.ok(d.stageBar < reserve && Math.abs(mainPressure(d) - main) < 1e-8);
+  assert.ok(api.lift(p, d) > 0);
+  const gas = d.gas;
+  api.adjustTrim(p, d, -1);
+  assert.ok(api.lift(p, d) < 0);
+  assert.equal(d.gas, gas);
+  api.adjustTrim(p, d, 0);
+  assert.ok(d.hovering && Math.abs(api.lift(p, d)) < .01);
+  for (let i = 0; i < 20; i++) advance(p, d, 0, 0, .05);
+  const held = d.y;
+  advance(p, d, 0, 0, 3);
+  assert.ok(Math.abs(held - d.y) < .001 && d.gas < gas);
+  advance(p, d, 1, 0, .1);
+  assert.equal(d.hovering, false);
+  assert.ok(d.vx > 0);
+  advance(p, d, -1, 0, .02);
+  assert.equal(d.facing, 1);
+  const angle = d.lampAngle;
+  advance(p, d, -1, 0, .3);
+  api.aimLamp(d, .3);
+  assert.equal(d.facing, -1);
+  const turn = Math.abs(d.lampAngle - angle);
+  assert.ok(turn > 0 && turn < Math.PI);
+  assert.equal(restoreDive(site, JSON.parse(JSON.stringify(d))).lampAngle, d.lampAngle);
+  advance(p, d, -1, 0, .3);
+  api.aimLamp(d, .3);
+  assert.ok(Math.cos(d.lampAngle) < -.95);
+});
+
+test('九顿取景受实际能见度、泥沙和游动限制，对焦可读档且需手动按快门', () => {
+  const site = sites[0], p = profile(site);
+  let d = startDive(site, []);
+  Object.assign(d, { x: p.subject.x, y: p.subject.y - 5, passedFork: true, passedDeep: true });
+  api.adjustTrim(p, d, 0);
+  advance(p, d, 0, 0, 1);
+  const water = conditions(p, d, api.swimDepth(p, d));
+  assert.equal(water.visibility, 2);
+  assert.equal(api.viewfinder(p, d, water).range, 6);
+  assert.equal(d.focus, 0);
+  const light = d.light;
+  beginTask(p, d, 0);
+  assert.ok(!d.busy && !d.photo && d.light === light);
+  for (let i = 0; i < 100 && api.lineLength(p, d, p.subject) > .5; i++) advance(p, d, 0, 0, .05, p.subject);
+  assert.ok(api.lineLength(p, d, p.subject) <= .5 && d.stroke && !d.focus);
+  api.adjustTrim(p, d, 0);
+  d.silt = { x: d.x, y: d.y, time: d.seconds };
+  advance(p, d, 0, 0, .5);
+  assert.equal(d.focus, 0);
+  assert.ok(api.lineLength(p, d, p.subject) < 1);
+  assert.equal(api.viewfinder(p, d, conditions(p, d)).hint, '等待泥沙沉降');
+  for (let i = 0; i < 140 && !d.focus; i++) advance(p, d, 0, 0, .05);
+  assert.ok(d.focus > 0 && d.focus < 1);
+  const saved = JSON.parse(JSON.stringify(d));
+  d = restoreDive(site, saved);
+  assert.equal(d.focus, saved.focus);
+  advance(p, d, 0, 0, 1);
+  assert.equal(d.focus, 1);
+  assert.equal(d.photo, false);
+  // On a narrow screen the subject can be right of the diver but left of the extended hand.
+  api.aimLamp(d, .05, { x: -24, y: 20 });
+  assert.ok(Math.abs(d.lampAngle - Math.atan2(20, -24)) < 1e-8);
+  advance(p, d, -1, 0, .05);
+  assert.equal(d.focus, 0);
+  assert.equal(liveActions(p, d)[0].disabled, true);
+  photograph(p, d);
+  assert.equal(d.photo, true);
 });
 
 test('浑水、偏航、漏气、中途读档和折返障碍', () => {
@@ -299,7 +404,7 @@ test('逐洞核查剖面、线轮二次固定、接线存档、循线返航与�
       d = restoreDive(site, saved);
       assert.deepEqual(d.reel, saved.reel);
       for (const pt of main) swimTo(p, d, pt.x, pt.y);
-      act(p, d);
+      photograph(p, d);
       assert.ok(d.photo, site.name);
       followBack(p, d);
       handleReel(p, d);
@@ -334,6 +439,7 @@ test('Goul de la Tannerie 跨相邻水域可循线，窄岩壁仍会阻挡', () 
   assert.ok(cavePosition(p.cave, d).distance < 5);
   assert.equal(inWater(p.cave, { x: 33.91, y: 16.34 }), false);
   assert.equal(api.followTarget(p.cave, d), null);
+  assert.equal(api.clearSwim(p.cave, d, { x: 33.82, y: 16.18 }), false);
 });
 
 test('九顿交汇处的返程估算跟随已接主线，离线后按所在洞道计算', () => {
@@ -397,6 +503,12 @@ test('岩壁阻挡直穿，线轮放尽时须先回收', () => {
   assert.equal(inWater(p.cave, { x:0, y:55 }), false);
   for (let i = 0; i < 300; i++) advance(p, d, 0, 1, .05);
   assert.ok(d.y < 55 && inWater(p.cave, d));
+  assert.ok(d.silt && !d.event);
+  assert.equal(conditions(p, d).visibility, 1);
+  api.adjustTrim(p, d, 0);
+  for (let i = 0; i < 141; i++) advance(p, d, 0, 0, .05);
+  assert.equal(d.silt, null);
+  assert.ok(conditions(p, d).visibility > 1);
   const tied = startDive(site, []);
   handleReel(p, tied);
   for (const point of p.cave.entries[0].slice(1, 5)) swimTo(p, tied, point.x, point.y);
@@ -435,12 +547,26 @@ test('主瓶与独立气源、漏气隔离、自动切换和备用灯耗尽', ()
   assert.ok(mainPressure(d) < 1e-8);
   d.light = .01;
   d.event = 'light';
+  assert.equal(conditions(p, d).visibility, 0);
   act(p, d, 1);
   assert.equal(d.backups, 1);
+  assert.ok(conditions(p, d).visibility > 0);
   d.light = .01;
   advance(p, d, 0, 0, .1);
   assert.equal(d.backups, 0);
   d.light = .01;
   advance(p, d, 0, 0, .1);
   assert.equal(d.ended, '照明中断');
+});
+
+test('故障期间电量耗尽时，自动换灯立即恢复视野且只用一支备用灯', () => {
+  const p = profile(sites[0]);
+  const d = startDive(sites[0], []);
+  d.event = 'light';
+  d.light = .01;
+  advance(p, d, 0, 0, .1);
+  assert.equal(d.backups, 1);
+  assert.equal(d.event, null);
+  assert.ok(conditions(p, d).visibility > 0);
+  assert.ok(!liveActions(p, d).some(action => action.label === '切换备用灯'));
 });

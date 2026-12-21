@@ -132,15 +132,17 @@ function profile(site) {
   const jiudun = site.zh === '九顿天窗';
   const depth = site.depth ?? (10 + env.risk * 9 + n % 20);
   const cave = getSection(site, n, depth);
+  const drift = (n >>> 3) % 41 - 20;
   return {
-    ...env, depth: cave?.depth ?? depth, cave, jiudun, visibility: cave?.visibility ?? (5 + (n >>> 13) % 19),
+    ...env, depth: cave?.depth ?? depth, span: cave?.span ?? 60, cave, jiudun,
+    visibility: cave?.visibility ?? (5 + (n >>> 13) % 19),
     temperature: cave?.temperature ?? (site.kind === 'ice' ? 2 : 27 - n % 9),
     target: cave?.targetName || site.target || env.target,
     levels: [0, .12 + n % 9 / 100, .33 + (n >>> 5) % 18 / 100, .61 + (n >>> 12) % 19 / 100, 1],
     ridgeWidth: 15 + n % 9,
     surveyX: (n >>> 10) % 2 ? -39 : 39,
     landmark: landmarks[site.kind][(n >>> 16) % 3],
-    drift: (n >>> 3) % 41 - 20,
+    drift, subject: cave?.target || { x: drift, y: 96 },
     routes: jiudun ? ['南洞石廊', '北洞竖井'] : env.routes,
     dark: (['cave', 'wreck'].includes(site.kind) ? 9 : 5) + (n >>> 4) % 3,
     flow: env.risk + (n >>> 8) % 3,
@@ -157,6 +159,7 @@ function startDive(site, gear, seed = Math.floor(Math.random() * 100000)) {
     backups: 2, heating: 0,
     reel: initialReel(gear), progress: 0,
     x: 0, y: 0, facing: 1, seconds: 0, busy: 0, task: null, paused: false,
+    vx: 0, vy: 0, stroke: 0, trim: 0, hovering: false, silt: null, focus: 0, breath: 0, lampAngle: 0,
     pace: 'steady', exposure: 0, rested: false, leak: false, cloud: false, trace: [],
     siteId: site.id, gear: [...gear], seed, gas: maxGas, maxGas, light: maxLight, maxLight,
     warmth: 100, nerve: 100, minutes: 0, step: 0, peak: 0, route: null, returning: false,
@@ -166,6 +169,8 @@ function startDive(site, gear, seed = Math.floor(Math.random() * 100000)) {
 
 function restoreDive(site, saved) {
   const d = { ...startDive(site, saved.gear, saved.seed), ...saved };
+  if (saved.lampAngle === undefined && d.facing < 0) d.lampAngle = Math.PI;
+  if (d.cloud) d.clearAt ??= d.seconds + 8;
   if (saved.stageBar === undefined && d.gear.includes('tank')) d.stageBar *= d.gas / d.maxGas;
   // First release saved a companion incident. Resume with a solo equipment fault.
   if (d.event === 'buddy') d.event = 'mask';
@@ -249,6 +254,7 @@ function changeLamp(p, d) {
   if (!d.backups || d.ended || d.paused) return;
   d.backups--;
   d.maxLight = d.light = 55;
+  if (d.event === 'light') d.event = null;
   logAction(p, d, '切换备用灯');
 }
 
@@ -256,6 +262,18 @@ function changeLamp(p, d) {
 // The exposure meter is a fictional gameplay constraint, not a dive table.
 function temperatureAt(p, depth) {
   return p.cave?.temperature ?? (p.temperature === 2 ? 2 : p.temperature - Math.floor(depth / 10));
+}
+
+function siltDensity(d) {
+  if (!d.silt) return 0;
+  const age = d.seconds - d.silt.time;
+  return Math.max(0, 1 - age / 7) * Math.max(0, 1 - distance(d, d.silt) / 12);
+}
+
+function obscurity(p, d) {
+  if (d.cloud || d.event === 'drift' || d.event === 'mask') return 1;
+  if (p.cave && (d.event === 'hazard' || d.event === 'trap')) return 1;
+  return siltDensity(d);
 }
 
 function conditions(p, d, depth = depthAt(p, d.step)) {
@@ -266,8 +284,10 @@ function conditions(p, d, depth = depthAt(p, d.step)) {
   const effort = 14 + stress * 10 + cold * 12;
   const leakRate = (d.leak || d.event === 'valve') && mainPressure(d) > 0 ? 24 : 0;
   const litres = Math.round(pressure * effort) + leakRate;
-  const visibility = d.cloud ? 1 : Math.max(2, p.visibility - Math.floor(depth / 12));
-  return { pressure, temp, litres, visibility, leakRate };
+  const clear = Math.max(2, p.visibility - Math.floor(depth / 12));
+  const murk = obscurity(p, d);
+  const visibility = d.event === 'light' ? 0 : Math.max(1, Math.round(clear * (1 - murk)));
+  return { pressure, temp, litres, visibility, leakRate, murk };
 }
 
 const stats = { gas: '气量', light: '电量', warmth: '体温', nerve: '镇定' };
@@ -339,6 +359,81 @@ function swimSpeed(d) {
   return (d.gear.includes('fins') ? 5.4 : 4.5) * (d.pace === 'fast' ? 1.5 : 1);
 }
 
+// Relative lift, not a dive table. A compressed suit loses lift, a lighter cylinder gains it.
+function lift(p, d) {
+  const depth = swimDepth(p, d);
+  const compression = depth / (depth + 10) * (d.gear.includes('suit') ? .8 : .5);
+  return d.trim - compression + .4 * (1 - d.gas / d.maxGas);
+}
+
+function adjustTrim(p, d, direction) {
+  if (d.paused || d.ended || d.busy) return;
+  const change = direction ? direction * .5 : -lift(p, d);
+  const trim = Math.max(-2, Math.min(2, d.trim + change));
+  const litres = (trim - d.trim) * (1 + swimDepth(p, d) / 10);
+  if (litres > 0) {
+    if (litres >= d.gas * gasUnit(d)) return;
+    breathe(p, d, litres);
+  }
+  d.trim = trim;
+  d.hovering = direction === 0;
+  d.following = false;
+  if (direction) d.focus = 0;
+}
+
+function kickBeat(d) {
+  const period = d.pace === 'fast' ? .68 : 1;
+  return Math.sin(2 * Math.PI * d.stroke / period);
+}
+
+function swimPitch(d) {
+  return Math.atan2(d.vy, Math.abs(d.vx) + .6);
+}
+
+function aimLamp(d, seconds, offset) {
+  const pitch = swimPitch(d);
+  const forward = d.facing > 0 ? pitch : Math.PI - pitch;
+  const aim = offset ? Math.atan2(offset.y, offset.x) : forward;
+  // Take the short arc across the +/- pi boundary. A half turn takes about half a second.
+  const delta = aim - d.lampAngle;
+  const arc = Math.atan2(Math.sin(delta), Math.cos(delta));
+  const locked = d.focus >= 1 || d.task?.type === 'photo';
+  const limit = locked ? Math.PI : 2 * Math.PI * seconds;
+  d.lampAngle += Math.max(-limit, Math.min(limit, arc));
+}
+
+// Short kicks travel in metres so small corrections feel alike across different section scales.
+// A sustained kick blends into the section's travel speed on long, compressed routes.
+function kickSpeed(p, d, ux, uy) {
+  if (d.following) return swimSpeed(d);
+  const speed = swimSpeed(d) * (1 + .28 * kickBeat(d));
+  if (d.stroke >= 2) return speed;
+  const metres = Math.hypot(ux * p.span, uy * p.depth) / 100;
+  const kick = Math.min(12, .6 / metres) * speed / 4.5;
+  const cruise = Math.max(0, d.stroke - 1);
+  return kick + (speed - kick) * cruise * cruise * (3 - 2 * cruise);
+}
+
+function propulsion(p, d, dx, dy, seconds, steering) {
+  const length = Math.hypot(dx, dy);
+  if (length) d.hovering = false;
+  d.stroke = length ? d.stroke + seconds : 0;
+  const speed = length ? kickSpeed(p, d, dx / length, dy / length) : 0;
+  // Brake and compensate for drift on the final approach to a tapped point.
+  const approach = steering ? Math.min(1, length / 3) : 1;
+  const thrust = steering && length ? Math.min(4, speed / length) : speed / Math.max(1, length);
+  const drag = loadout(d.gear).drag;
+  const response = (length ? .18 : .38) + .025 * drag;
+  const braking = d.hovering || approach < 1;
+  const blend = d.following ? 1 : 1 - Math.exp(-seconds / (braking ? .085 : response));
+  const drift = d.hovering || d.following ? 0 : approach;
+  const buoyancy = drift * lift(p, d) * Math.min(2.5, 70 / p.depth);
+  d.vx += (dx * thrust - d.vx) * blend;
+  d.vy += (dy * thrust - buoyancy - d.vy) * blend;
+  if (Math.abs(d.vx) > .1) d.facing = Math.sign(d.vx);
+  return drift * current(p, d);
+}
+
 function returnGas(p, d) {
   // Integrate the depth of each leg, including deeper sections between the
   // objective and the exit. A shallow air bell can follow a deep sump.
@@ -388,13 +483,28 @@ function checkMeters(p, d) {
 function interaction(p, d) {
   if (d.busy > 0 || d.event || d.ended) return null;
   if (Math.hypot(d.x, d.y) < 8 && d.departed) return 'exit';
-  const target = p.cave?.target || {x:p.drift, y:96};
-  if (distance(d, target) < (p.cave ? 6 : 10)) {
+  if (distance(d, p.subject) < (p.cave ? 6 : 10)) {
     if (!d.photo) return 'photo';
     if (!d.extra) return 'extra';
   }
   if (!d.survey && distance(d, p.cave?.survey || {x:p.surveyX, y:63}) < 7) return 'survey';
   return null;
+}
+
+function viewfinder(p, d, water) {
+  const range = lineLength(p, d, p.subject);
+  const vx = d.vx + (d.hovering ? 0 : current(p, d));
+  const speed = Math.hypot(vx * p.span, d.vy * p.depth) / 100;
+  let hint = '';
+  if (water.murk > .25) hint = '等待泥沙沉降';
+  else if (p.cave && !clearSwim(p.cave, d, p.subject)) hint = '岩壁遮挡，请调整位置';
+  else if (range > water.visibility) hint = '超出能见度，请靠近目标';
+  return { range, hint, moving: !!d.stroke || speed > .25 };
+}
+
+function canFocus(p, d, water) {
+  const frame = viewfinder(p, d, water);
+  return !frame.hint && !frame.moving;
 }
 
 function liveActions(p, d) {
@@ -408,7 +518,9 @@ function liveActions(p, d) {
         choices.push({ label: '返回水面', type: 'exit', cost: { seconds: stopTime(d) } });
         break;
       case 'photo':
-        choices.push({ label: '拍摄' + p.target, type: 'photo', cost: { seconds: 1, light: d.gear.includes('camera') ? 3 : 12 } });
+        choices.push({ label: '拍摄' + p.target, type: 'photo',
+          disabled: d.focus < 1 || !canFocus(p, d, conditions(p, d, swimDepth(p, d))),
+          cost: { seconds: 1, light: d.gear.includes('camera') ? 3 : 12 } });
         break;
       case 'extra':
         choices.push({ label: p.jiudun ? '回收科考记录仪' : '追加全景测绘',
@@ -440,8 +552,12 @@ function completeTask(p, d) {
   if (task.type === 'resolve') {
     if (d.event === 'light' && task.index === 1 && task.backups === d.backups) changeLamp(p, d);
     const risk = task.index === 1;
+    if (d.event === 'buoyancy' && !risk) adjustTrim(p, d, 0);
     if (d.event === 'valve') d.leak = risk;
-    if (d.event === 'hazard') d.cloud = risk && (d.route === 1 || d.pace === 'fast');
+    if (d.event === 'hazard') {
+      d.cloud = risk && (d.route === 1 || d.pace === 'fast');
+      if (d.cloud) d.clearAt = d.seconds + 8;
+    }
     if (d.event === 'drift') d.cloud = false;
     d.event = d.event === 'hazard' && d.cloud && p.flow >= 4 && !onGuideline(p.cave, d) ? 'drift' : null;
   }
@@ -451,8 +567,9 @@ function completeTask(p, d) {
 
 function beginTask(p, d, index) {
   const action = liveActions(p, d)[index];
-  if (!action) return;
+  if (!action || action.disabled) return;
   const { cost, label, type } = action;
+  d.vx = d.vy = d.stroke = d.focus = 0;
   d.task = { type, index, label, backups: d.backups, effort: cost.effort || 1 };
   d.busy = cost.seconds;
   d.light -= cost.light || 0;
@@ -463,15 +580,15 @@ function beginTask(p, d, index) {
   else if (!d.busy) completeTask(p, d);
 }
 
-function swim(p, d, dx, dy, seconds) {
-  const length = Math.hypot(dx, dy);
-  const distance = swimSpeed(d) * seconds / Math.max(1, length);
+function swim(p, d, dx, dy, seconds, steering) {
+  const flow = propulsion(p, d, dx, dy, seconds, steering);
   const oldY = d.y;
-  const nextX = d.x + dx * distance + (d.following ? 0 : current(p, d) * seconds);
-  const lift = d.event === 'buoyancy' ? 1.35 : 0;
-  const y = Math.min(100, Math.max(0, d.y + dy * distance - lift * seconds));
+  const nextX = d.x + (d.vx + flow) * seconds;
+  const rise = d.event === 'buoyancy' ? 1.35 : 0;
+  const y = Math.min(100, Math.max(0, d.y + (d.vy - rise) * seconds));
   if (p.cave) {
-    swimCave(p.cave, d, nextX, y);
+    const hitWall = swimCave(p.cave, d, nextX, y);
+    if (hitWall && d.stroke && !d.following) d.silt = { x: d.x, y: d.y, time: d.seconds };
   } else {
     const edge = ridge(p, y);
     const side = ridge(p, oldY) ? Math.sign(d.x) : Math.sign(nextX) || -1;
@@ -480,7 +597,8 @@ function swim(p, d, dx, dy, seconds) {
     if (edge) d.route = d.x > 0 ? 1 : 0;
     d.progress = y / 100;
   }
-  if (dx) d.facing = Math.sign(dx);
+  if (d.x !== nextX) d.vx = 0;
+  if (d.y !== y || d.y === 0 || d.y === 100) d.vy = 0;
   const position = 100 * d.progress;
   d.step = position < 25 ? 1 : position < 67 ? 2 : position < 87 ? 3 : 4;
   d.peak = Math.max(d.peak, +swimDepth(p, d).toFixed(1));
@@ -489,7 +607,7 @@ function swim(p, d, dx, dy, seconds) {
     logAction(p, d, '前往分岔口');
   }
   if (position > 25) d.rested = false;
-  if (position < 25) d.cloud = false;
+  if (position < 25 || d.seconds >= d.clearAt) d.cloud = false;
   if (d.event) return;
   if (!d.passedFork && position >= 38) {
     d.passedFork = true;
@@ -508,31 +626,51 @@ function swim(p, d, dx, dy, seconds) {
 }
 
 // Three seconds of play represent one simulated minute, even while hovering or reading an incident.
-function advance(p, d, dx, dy, seconds) {
+function advance(p, d, dx, dy, seconds, destination = null) {
   if (d.ended || d.paused || seconds <= 0) return;
   if (d.busy) seconds = Math.min(seconds, d.busy);
   const working = d.busy > 0;
+  if (destination) {
+    dx = destination.x - d.x;
+    dy = destination.y - d.y;
+  }
   if (!working && d.following) {
     const next = followTarget(p.cave, d);
-    if (dx || dy || !next) d.following = false;
-    else {
+    if (dx || dy) d.following = false;
+    else if (!next) {
+      d.following = false;
+      d.hovering = true;
+    } else {
       dx = next.x - d.x;
       dy = next.y - d.y;
     }
   }
   const moving = !working && (dx || dy);
-  if (!working) swim(p, d, dx, dy, seconds);
+  if (!working) swim(p, d, dx, dy, seconds, !!destination);
   const depth = swimDepth(p, d);
   const water = conditions(p, d, depth);
+  if (!working && !d.photo && interaction(p, d) === 'photo' && canFocus(p, d, water)) {
+    const focusTime = d.gear.includes('camera') ? .45 : .85;
+    d.focus = Math.min(1, d.focus + seconds / focusTime);
+    const dx = p.subject.x - d.x;
+    if (Math.abs(dx) > .2) d.facing = Math.sign(dx);
+  } else {
+    d.focus = 0;
+  }
   const minutes = seconds / 3;
   d.seconds += seconds;
+  if (d.silt && d.seconds - d.silt.time >= 7) d.silt = null;
   d.minutes = +(d.seconds / 3).toFixed(1);
   d.exposure += minutes * depth;
-  const intensity = moving ? effort(p, d) : d.task?.effort || 1;
+  const holding = d.hovering ? .12 * Math.abs(current(p, d)) : 0;
+  const intensity = moving ? effort(p, d) : d.task?.effort || 1 + holding;
+  const breathing = (water.litres - water.leakRate) * intensity;
+  d.litres = Math.round(breathing + water.leakRate);
+  d.breath = (d.breath + seconds * breathing / water.pressure / 60) % 1;
   // Switching regulators does not stop a leak on the main cylinder.
   const lost = Math.min(mainPressure(d) * d.cylinderLitres, water.leakRate * minutes);
   d.gas -= lost / gasUnit(d);
-  breathe(p, d, (water.litres - water.leakRate) * intensity * minutes);
+  breathe(p, d, breathing * minutes);
   d.light -= seconds * (p.dark * .09 + (d.cloud ? .3 : 0));
   const heated = Math.min(seconds, d.heating);
   d.heating -= heated;
