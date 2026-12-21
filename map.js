@@ -126,7 +126,9 @@ function worldChart(canvas, select) {
         nearest = point;
       }
     }
-    if (nearest) select(nearest);
+    if (!nearest) return;
+    const coincident = points.filter(p => p.lat === nearest.lat && p.lon === nearest.lon);
+    select(coincident[(coincident.indexOf(current) + 1) % coincident.length]);
   };
   const observer = new ResizeObserver(paint);
   observer.observe(canvas);
