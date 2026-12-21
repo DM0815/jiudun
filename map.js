@@ -19,6 +19,10 @@ const openSites = locationsData.map(([name, country, lon, lat, type, sources, al
   id: sources[0], name, country, lon, lat, kind: inferKind(type, name), aliases,
 }));
 const linked = new Set(featured.flatMap(s => s.links || []));
+for (const s of featured) {
+  s.aliases = openSites.filter(o => s.links?.includes(o.id))
+    .map(o => o.name + ' ' + o.aliases).join(' ');
+}
 const sites = [...featured, ...openSites.filter(s => !linked.has(s.id))];
 const lookup = new Map(sites.map(s => [s.id, s]));
 for (const s of sites) {
