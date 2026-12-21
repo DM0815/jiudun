@@ -197,3 +197,37 @@ summary {cursor:pointer}
   footer small,.ruler {display:none}
   .world {min-height:650px}
 }
+
+nav .language {width:auto; padding:0 1em; border-radius:2rem; font-size:.9rem}
+html:lang(en) .subtitle {letter-spacing:.16em; font-size:clamp(11px,1.18vw,24px)}
+html:lang(en) .menu, html:lang(en) .back {letter-spacing:.02em; gap:.6em}
+html:lang(en) .diagram {font-size:12px}
+.kits strong {display:block; padding-right:1.15em}
+.instruments {display:flex; align-items:center; flex-wrap:wrap; max-width:min(95%,36rem); gap:.4em 1em; color:#d0ebf0; background:#041824ba; border-radius:5px; padding:.75em 1em; font-size:.9em}
+.instruments button {border:1px solid #7ee4eb80; color:var(--ice); padding:.3em .7em; border-radius:4px}
+.instruments button[aria-pressed=true] {color:var(--gold); border-color:currentColor}
+.timeline {padding:0; margin:1em 0; list-style:none}
+.timeline li {display:flex; align-items:center; justify-content:space-between; gap:.8em; border-bottom:var(--line); padding:.38em 0}
+.timeline small {flex-shrink:0; font-variant-numeric:tabular-nums}
+@media(max-width:800px) {
+  nav {gap:.4em}
+  .back {font-size:.95rem; letter-spacing:0}
+  .instruments {max-width:100%}
+  .timeline li {align-items:flex-start; flex-direction:column; gap:.1em}
+  .dive main {gap:.65rem}
+  .world {min-height:730px}
+  html:lang(en) .menus {width:min(74vw,44vh)}
+  html:lang(en) .menu {font-size:clamp(14px,4vw,18px)}
+}
+@media(max-width:380px) {
+  nav button {width:2.2rem; height:2.2rem}
+  nav .language {padding:0 .65em}
+  .hud {gap:.4em}
+  .back {gap:.3em}
+}
+@media(max-height:500px) and (orientation:landscape) {
+  html:lang(en) .menus {width:100%}
+  html:lang(en) .menu {font-size:13px}
+}
+
+.dive #backdrop.murky {filter:blur(9px) saturate(.45) brightness(.65)}

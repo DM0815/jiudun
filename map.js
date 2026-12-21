@@ -1,6 +1,10 @@
-const regions = new Intl.DisplayNames(['zh-CN'], { type: 'region' });
-function countryName(code) {
-  return /^[A-Z]{2}$/.test(code) ? regions.of(code) : '其他海域';
+const regions = {
+  zh: new Intl.DisplayNames(['zh-CN'], { type: 'region' }),
+  en: new Intl.DisplayNames(['en'], { type: 'region' }),
+};
+function countryName(code, lang = language) {
+  if (/^[A-Z]{2}$/.test(code)) return regions[lang].of(code);
+  return lang === 'en' ? 'Other waters' : '其他海域';
 }
 
 function inferKind(type, name) {
@@ -28,8 +32,9 @@ for (const s of featured) {
 const sites = [...featured, ...openSites.filter(s => !linked.has(s.id))];
 const lookup = new Map(sites.map(s => [s.id, s]));
 for (const s of sites) {
-  s.region = countryName(s.country);
-  s.search = [s.name, s.en, s.aliases, s.country, s.region, environments[s.kind].label, s.intro].join(' ').toLowerCase();
+  const terrain = environments[s.kind].label;
+  s.search = [s.name, s.en, s.aliases, s.country, countryName(s.country, 'zh'), countryName(s.country, 'en'),
+    terrain, english[terrain], s.intro, s.introEn].join(' ').toLowerCase();
 }
 
 // The diagram and hit test share a single equirectangular projection.

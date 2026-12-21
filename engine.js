@@ -88,15 +88,15 @@ function profile(site) {
   const n = siteNumber(site.id);
   const env = environments[site.kind];
   const jiudun = site.zh === '九顿天窗';
-  const depth = jiudun ? 68 : 10 + env.risk * 9 + n % 20;
+  const depth = site.depth ?? (10 + env.risk * 9 + n % 20);
   return {
-    ...env, depth, jiudun, target: site.target || env.target,
+    ...env, depth, jiudun, visibility: 5 + (n >>> 13) % 19,
+    temperature: site.kind === 'ice' ? 2 : 27 - n % 9, target: site.target || env.target,
     levels: [0, .12 + n % 9 / 100, .33 + (n >>> 5) % 18 / 100, .61 + (n >>> 12) % 19 / 100, 1],
     branch: 1 + (n >>> 10) % 3,
     landmark: landmarks[site.kind][(n >>> 16) % 3],
     drift: (n >>> 3) % 41 - 20,
     routes: jiudun ? ['南洞石廊', '北洞竖井'] : env.routes,
-    cold: (site.kind === 'ice' ? 13 : 5 + n % 4),
     dark: (['cave', 'wreck'].includes(site.kind) ? 9 : 5) + (n >>> 4) % 3,
     flow: env.risk + (n >>> 8) % 3,
   };
@@ -107,14 +107,27 @@ function startDive(site, gear, seed = Math.floor(Math.random() * 100000)) {
   const maxGas = gear.includes('tank') ? 140 : 100;
   const maxLight = gear.includes('lamp') ? 145 : 100;
   return {
+    pace: 'steady', exposure: 0, rested: false, leak: false, cloud: false, trace: [],
     siteId: site.id, gear: [...gear], seed, gas: maxGas, maxGas, light: maxLight, maxLight,
     warmth: 100, nerve: 100, minutes: 0, step: 0, peak: 0, route: null, returning: false,
     event: null, photo: false, extra: false, survey: false, heatUsed: false, ended: '', history: [],
   };
 }
 
+function restoreDive(site, saved) {
+  const d = { ...startDive(site, saved.gear, saved.seed), ...saved };
+  // First release saved a companion incident. Resume with a solo equipment fault.
+  if (d.event === 'buddy') d.event = 'mask';
+  if (!saved.trace) {
+    d.peak = Math.max(d.peak, depthAt(profile(site), d.step));
+    d.exposure = d.minutes * d.peak / 2;
+  }
+  return d;
+}
+
 function depthAt(p, step) {
-  return Math.round(p.depth * p.levels[step]);
+  const depth = p.depth * p.levels[step];
+  return p.depth < 8 ? Math.round(depth * 10) / 10 : Math.round(depth);
 }
 
 function stageName(p, d) {
@@ -132,21 +145,72 @@ function scene(site, d) {
   return p.scenes[d && d.step >= 3 ? 1 : 0];
 }
 
+// One game gas unit corresponds to 34 surface-equivalent litres.
+// The exposure meter is a fictional gameplay constraint, not a dive table.
+function temperatureAt(p, depth) {
+  return p.temperature === 2 ? 2 : p.temperature - Math.floor(depth / 10);
+}
+
+function conditions(p, d, depth = depthAt(p, d.step)) {
+  const pressure = 1 + depth / 10;
+  const temp = temperatureAt(p, depth);
+  const stress = Math.max(0, 70 - d.nerve) / 100;
+  const cold = Math.max(0, 55 - d.warmth) / 100;
+  const effort = 14 + stress * 10 + cold * 12;
+  const litres = Math.round(pressure * effort) + (d.leak ? 24 : 0);
+  const visibility = d.cloud ? 1 : Math.max(2, p.visibility - Math.floor(depth / 12));
+  return { pressure, temp, litres, visibility };
+}
+
+function expenditure(p, d, minutes, depth, effort = 1) {
+  return Math.ceil(conditions(p, d, depth).litres * effort * minutes / 34);
+}
+
 function legCost(p, d, level, route, returning) {
   const drag = loadout(d.gear).drag;
   const shortcut = level === 2 && route === 1;
+  const fast = d.pace === 'fast';
+  const againstFlow = returning && route === 1 && level >= 2;
+  const average = (depthAt(p, level) + depthAt(p, level - 1)) / 2;
+  const minutes = (shortcut ? 3 : 4 + (level >= 3 ? 1 : 0)) - (fast ? 1 : 0);
+  const exertion = 1 + p.flow * (againstFlow ? .055 : .04) + drag * .04 + (fast ? .65 : 0);
+  const gas = expenditure(p, d, minutes, average, exertion);
+  const insulation = d.gear.includes('suit') ? 3 : 0;
+  const temp = temperatureAt(p, average);
+  const ascent = depthAt(p, level) - depthAt(p, level - 1);
+  const buoyancy = returning && fast ? Math.ceil(ascent / minutes) : 0;
+  const cooling = 5 + Math.floor((27 - temp) / 3) - insulation;
   return {
-    gas: 6 + p.flow + level + drag - (shortcut ? 5 : 0) - (returning ? 2 : 0) - (returning && d.helped ? 2 : 0),
-    light: p.dark - (shortcut ? 3 : 0),
-    warmth: p.cold - (d.gear.includes('suit') ? 3 : 0),
-    nerve: level + (shortcut ? 10 : 0),
-    minutes: shortcut ? 2 : 4 + level,
+    gas,
+    light: p.dark - (shortcut ? 3 : 0) - (fast ? 2 : 0) + (d.cloud ? 2 : 0),
+    warmth: Math.max(1, cooling - (fast ? 3 : 0)),
+    nerve: level + buoyancy + (shortcut ? 10 : 0) + (fast ? 5 : 0) + (d.cloud ? 4 : 0),
+    minutes,
   };
 }
 
+function stopTime(d) {
+  return d.rested ? 0 : Math.min(8, Math.floor(d.exposure / 360) * 2);
+}
+
 function returnGas(p, d) {
+  const forecast = { ...d };
   let gas = 0;
-  for (let i = d.step; i > 0; i--) gas += legCost(p, d, i, d.route, true).gas;
+  while (forecast.step > 0) {
+    const level = forecast.step;
+    if (level === 1 && stopTime(forecast)) {
+      const minutes = stopTime(forecast);
+      gas += expenditure(p, forecast, minutes, depthAt(p, 1));
+      forecast.warmth -= minutes;
+    }
+    const cost = legCost(p, forecast, level, d.route, true);
+    gas += cost.gas;
+    forecast.nerve -= cost.nerve;
+    forecast.warmth -= cost.warmth;
+    forecast.exposure += cost.minutes * (depthAt(p, level) + depthAt(p, level - 1)) / 2;
+    if (level <= 2) forecast.cloud = false;
+    forecast.step--;
+  }
   return gas;
 }
 
@@ -155,29 +219,44 @@ const failures = { gas: '气源耗尽', light: '照明中断', warmth: '严重�
 
 function encounter(p, d) {
   switch (d.event) {
+    case 'valve':
+      return { story: '耳后传来持续嘶声，气泡正沿肩带涌出。压力表的指针开始下滑。', options: [
+        ['切换备用气路', { nerve: 6, minutes: 2 }],
+        ['带着漏气继续', { nerve: 10, minutes: 1 }],
+      ] };
+    case 'buoyancy':
+      return { story: '浮力突然偏大，深度计上的数字快速减小。深度变化让耳朵隐隐作痛。', options: [
+        ['暂停并恢复中性浮力', { warmth: 5, nerve: -6, minutes: 3 }],
+        ['修正姿态', { nerve: 18, minutes: 1 }],
+      ] };
+    case 'drift':
+      return { story: '急流把你推离了原航线。泥沙遮住了去路，远处只剩模糊的轮廓。', options: [
+        ['沿原路寻找标记', { minutes: 3, light: 6 }],
+        ['顶流游回', { minutes: 1, nerve: 14, effort: 2 }],
+      ] };
+    case 'mask':
+      return { story: '面镜边缘开始渗水，眼前的轮廓变得模糊。', options: [
+        ['更换备用面镜', { light: 5, minutes: 2 }],
+        ['重新调整面镜', { nerve: 12, minutes: 1 }],
+      ] };
     case 'hazard':
       return { story: p.hazard, options: [
-        ['等待水况稳定', { gas: 7, warmth: 5, minutes: 4 }],
+        ['等待水况稳定', { warmth: 5, minutes: 4 }],
         ['用强光辨认方向', { light: 14, nerve: 9, minutes: 1 }],
       ] };
     case 'trap':
       return { story: p.trap, options: [
-        ['搜索替代路线', { gas: 13, light: 9, minutes: 6 }],
-        ['沿狭缝穿过', { gas: 4, nerve: 32, warmth: 9, minutes: 2 }],
-      ] };
-    case 'buddy':
-      return { story: '潜伴的灯在急促闪烁。他的相机被一截废线缠住了。', options: [
-        ['帮他解开废线', { gas: 8, light: 6, nerve: -18, minutes: 3 }],
-        ['示意他丢弃相机', { nerve: 19, minutes: 1 }],
+        ['搜索替代路线', { light: 9, minutes: 6 }],
+        ['沿狭缝穿过', { nerve: 32, warmth: 9, minutes: 2 }],
       ] };
     case 'cold':
-      return { story: '冷水团裹住身体，手指开始发僵。潜伴指向远处透亮的暖流。', options: [
-        ['绕向暖流', { gas: 9, warmth: -8, minutes: 4 }],
+      return { story: '冷水团裹住身体，手指开始发僵。前方隐约可见一股暖流。', options: [
+        ['绕向暖流', { warmth: -8, minutes: 4 }],
         ['穿过冷水团', { warmth: 17, nerve: 6, minutes: 1 }],
       ] };
     case 'light':
-      return { story: '灯头接触不良，几次闪烁后，周围只剩下潜伴的光束。', options: [
-        ['停下检修', { gas: 6, warmth: 6, minutes: 4 }],
+      return { story: '灯头接触不良，几次闪烁后，眼前只剩微弱的仪表背光。', options: [
+        ['停下检修', { warmth: 6, minutes: 4 }],
         ['切换备用灯芯', { light: 16, minutes: 1 }],
       ] };
   }
@@ -191,13 +270,13 @@ function actions(p, d) {
     const level = back ? d.step : d.step + 1;
     const label = back ? (d.step === 1 ? '返回水面' : d.returning ? '继续返航' : '立即返航')
       : d.step === 1 ? p.routes[route] : '前往' + [null, '分岔口', null, p.junction, p.goal][level];
-    const hint = !back && d.step === 1 && route === 1 ? (hasLine ? '已携带线轮' : '返程有障碍') : '';
+    let hint = !back && d.step === 1 && route === 1 ? (hasLine ? '已携带线轮' : '返程有障碍') : '';
+    if (back && d.pace === 'fast') hint = '快速上浮增加浮力风险';
     list.push({ label, hint, cost: legCost(p, d, level, route, back), delta: back ? -1 : 1, route });
   }
   if (d.event) {
     for (const [label, cost] of encounter(p, d).options) {
-      const help = d.event === 'buddy' && cost.nerve < 0;
-      list.push({ label, cost, resolve: true, help, hint: help ? '潜伴协助返航，每段省气 2' : '' });
+      list.push({ label, cost, resolve: true });
     }
   } else {
     if (!d.returning) {
@@ -205,22 +284,36 @@ function actions(p, d) {
         move(d.step === 1 ? 0 : d.route, false);
         if (d.step === 1) move(1, false);
       } else if (!d.photo) {
-        list.push({ label: '拍摄' + p.target, cost: { gas: 6, light: d.gear.includes('camera') ? 3 : 12, minutes: 3 }, photo: true });
+        list.push({ label: '拍摄' + p.target, cost: { light: d.gear.includes('camera') ? 3 : 12, minutes: 3 }, photo: true });
       } else if (!d.extra) {
         list.push({ label: p.jiudun ? '回收科考记录仪' : '追加全景测绘', hint: '额外 500 分',
-          cost: { gas: 17, light: 19, warmth: 11, nerve: 10, minutes: 8 }, extra: true });
+          cost: { light: 19, warmth: 11, nerve: 10, minutes: 8 }, extra: true });
       }
     }
-    if (d.step === p.branch && !d.survey) {
+    if (!d.rested && d.step === p.branch && !d.survey) {
       list.push({ label: '绕行调查' + p.landmark, hint: '支线 300 分',
-        cost: { gas: 5 + p.flow, light: p.dark, nerve: -15, minutes: 5 }, survey: true });
+        cost: { light: p.dark, nerve: -15, minutes: 5 }, survey: true });
     }
-    if (d.step > 0) move(d.route, true);
+    if (d.step === 1 && stopTime(d)) {
+      const minutes = stopTime(d);
+      list.push({ label: '完成模拟减压停留', cost: { minutes, light: minutes, warmth: minutes }, stop: true });
+    } else if (d.step > 0) move(d.route, true);
   }
   if (d.gear.includes('heat') && !d.heatUsed && d.warmth < 100) {
     list.push({ label: '开启发热背心', cost: { warmth: -35 }, heat: true });
   }
-  if (d.nerve <= 65) list.push({ label: '平复呼吸', cost: { nerve: -25, gas: 5, warmth: 3, minutes: 2 } });
+  if (d.nerve <= 65) list.push({ label: '平复呼吸', cost: { nerve: -25, warmth: 3, minutes: 2 } });
+  if (d.leak) list.push({ label: '隔离漏气气路', cost: { minutes: 2, nerve: 3 }, repair: true });
+  for (const a of list) {
+    if (!a.delta && a.cost.minutes) {
+      const depth = depthAt(p, d.step);
+      a.cost.gas = expenditure(p, d, a.cost.minutes, depth, a.cost.effort);
+      if (a.cost.warmth === undefined) {
+        const cooling = (30 - conditions(p, d, depth).temp) / (d.gear.includes('suit') ? 25 : 16);
+        a.cost.warmth = Math.ceil(cooling * a.cost.minutes);
+      }
+    }
+  }
   return list;
 }
 
@@ -233,16 +326,34 @@ function takeAction(p, d, index) {
   }
   d.minutes += a.cost.minutes || 0;
   d.history.push(a.label);
+  const from = depthAt(p, d.step);
+  const to = depthAt(p, d.step + (a.delta || 0));
+  if (a.stop) {
+    d.returning = true;
+    d.rested = true;
+    d.exposure = 0;
+  } else {
+    d.exposure += (a.cost.minutes || 0) * (from + to) / 2;
+    if (a.delta > 0) d.rested = false;
+  }
+  if (d.event === 'valve' && a.resolve) d.leak = index === 1;
+  if (a.repair) d.leak = false;
+  if (d.event === 'hazard' && a.resolve) d.cloud = index === 1 && (d.route === 1 || d.pace === 'fast');
+  if (d.event === 'drift' && a.resolve) d.cloud = false;
+  if (a.delta < 0 && d.step <= 2) d.cloud = false;
+
   if (a.heat) d.heatUsed = true;
-  if (a.resolve) d.event = null;
+  if (a.resolve) {
+    d.event = d.event === 'hazard' && d.cloud && p.flow >= 4 && !d.gear.includes('reel') ? 'drift' : null;
+  }
   const failed = Object.keys(stats).find(k => !d[k]);
+  d.trace.push({ depth: failed ? from : to, gas: d.gas, time: d.minutes });
   if (failed) {
     d.ended = failures[failed];
     return;
   }
   if (a.photo) d.photo = true;
   if (a.survey) d.survey = true;
-  if (a.help) d.helped = true;
   if (a.extra) d.extra = true;
   if (!a.delta) return;
   d.route = a.route;
@@ -251,17 +362,20 @@ function takeAction(p, d, index) {
   d.returning = a.delta < 0;
   if (d.step === 0) d.ended = '安全出水';
   if (!d.returning && d.step === 2) d.event = 'hazard';
-  if (!d.returning && d.step === 3) d.event = ['cold', 'light', 'buddy'][d.seed % 3];
+  if (!d.returning && d.step === 3) {
+    const incidents = ['cold', 'light', 'valve', 'buoyancy', 'mask', 'valve'];
+    d.event = d.pace === 'fast' ? 'buoyancy' : incidents[d.seed % incidents.length];
+  }
   if (d.returning && d.step === 1 && d.route === 1 && !d.gear.includes('reel')) {
     d.event = 'trap';
   }
   if (d.returning && d.step === 2 && (d.route === 0 || d.gear.includes('reel')) && d.seed % 2 === 0) {
-    d.event = ['light', 'buddy', 'cold'][d.seed % 3];
+    d.event = ['light', 'mask', 'cold'][d.seed % 3];
   }
 }
 
 function score(d) {
   if (d.ended !== '安全出水') return 0;
   const photo = d.photo ? (d.gear.includes('camera') ? 1200 : 600) : 0;
-  return d.peak * 5 + d.gas + photo + (d.extra ? 500 : 0) + (d.survey ? 300 : 0);
+  return Math.round(d.peak * 5) + d.gas + photo + (d.extra ? 500 : 0) + (d.survey ? 300 : 0);
 }
