@@ -179,6 +179,7 @@ html:lang(en) .menu, html:lang(en) .back {letter-spacing:.02em; gap:.6em}
 }
 
 .dive #backdrop.murky {filter:blur(9px) saturate(.45) brightness(.65)}
+.dive #backdrop.blackout {filter:brightness(.06)}
 
 /* Dive shop */
 .prep #backdrop:after {background:#02101869}
@@ -254,6 +255,10 @@ html:lang(en) .menu, html:lang(en) .back {letter-spacing:.02em; gap:.6em}
 .readings {display:flex; flex-wrap:wrap; gap:.35em 1em; align-items:baseline; margin-top:1em; font: .86em/1.6 monospace}
 .readings strong {font-size:2.1em}
 #water {color:#afd0d8; font-family:Dive,sans-serif}
+.trim {display:grid; grid-template-columns:repeat(3,1fr); gap:.35em; margin-top:.6em; font-size:.87em}
+.trimStatus {grid-column:1/-1; display:flex; justify-content:space-between; color:var(--ice)}
+.trim button {background:#123343; border:var(--line); border-radius:6px; padding:.5em .15em; white-space:nowrap}
+.trim button[aria-pressed=true] {border-color:var(--ice); color:var(--ice)}
 #waterway {
   position:relative; grid-area:1/2/3/3; touch-action:none; user-select:none; cursor:crosshair;
   border:var(--line); border-radius:12px; background:linear-gradient(0deg,#02172266,transparent 70%);
@@ -271,13 +276,30 @@ html:lang(en) .menu, html:lang(en) .back {letter-spacing:.02em; gap:.6em}
 .lane {top:34%; color:white; border:var(--line)}
 .lane.left {left:21%}
 .lane.right {left:79%}
-.swimmer {width:clamp(70px,18%,200px); filter:drop-shadow(0 2px 3px #011820)}
-.swimmer img {display:block; width:100%; animation:hovering 3.6s ease-in-out infinite}
-.swimmer:before {
-  content:""; position:absolute; top:-36%; left:98%; width:100%; height:150%;
-  background:linear-gradient(90deg,#fffde1bf,#d3ffff33,transparent); clip-path:polygon(0 48%,100% 8%,100% 92%,0 52%);
+.swimmer {width:clamp(70px,18%,200px); filter:drop-shadow(0 2px 3px #011820); transition:transform .26s ease-out}
+.swimmer img {display:block; width:100%; clip-path:inset(0 0 0 34%)}
+.fin {position:absolute; inset:0; background:url(assets/swimmer.webp) center / contain no-repeat; transition:transform .1s linear}
+.fin.upper {clip-path:inset(0 65% 49% 0); transform-origin:34% 43%; transform:rotate(var(--kick))}
+.fin.lower {clip-path:inset(51% 65% 0 0); transform-origin:34% 61%; transform:rotate(calc(-1 * var(--kick)))}
+.grip {position:absolute; top:39%; left:98%; width:1px; height:1px}
+.beam {
+  position:absolute; pointer-events:none; transform-origin:left center; aspect-ratio:1.7;
+  background:radial-gradient(ellipse 100% 56% at left center,#fffde1d4,#d3ffff38 45%,transparent);
+  clip-path:polygon(0 46%,100% 0,100% 100%,0 54%);
 }
-@keyframes hovering {50% {transform:rotate(2deg) translateY(-4%)}}
+.obscured :is(.marker,.lane,.scale,.reticle),.blackout .beam {display:none}
+.blackout .swimmer {opacity:.32}
+.reticle {
+  position:absolute; pointer-events:none; transform:translate(-50%,-50%);
+  width:clamp(42px,8%,92px); aspect-ratio:1; color:var(--gold);
+  border:2px solid; border-radius:10%; box-shadow:0 0 8px #001621;
+}
+.reticle:after {
+  content:""; position:absolute; inset:7%; border-radius:50%;
+  background:conic-gradient(currentColor var(--focus),#fff4 0);
+  mask:radial-gradient(farthest-side,transparent calc(100% - 3px),black 0);
+}
+.reticle.locked,.commands [data-kind=photo]:enabled {color:#80ffca; border-color:currentColor}
 .console {align-self:end; max-height:100%; min-height:0; overflow:auto}
 .guidance {line-height:1.65}
 .warning {color:var(--gold)}
@@ -319,10 +341,11 @@ html:lang(en) .menu, html:lang(en) .back {letter-spacing:.02em; gap:.6em}
   #waterway {overflow:hidden}
 }
 @media (prefers-reduced-motion: reduce) {
-  .swimmer img {animation:none}
+  .swimmer,.fin {transition:none}
+  .fin {transform:none!important}
 }
 #waterway {overflow:hidden}
-.still .swimmer img {animation-play-state:paused}
+.still .swimmer,.still .fin {transition:none}
 .diveSite {font-size:1.15em; margin-bottom:.8em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 #gas {font-family:Dive,sans-serif}
 @media (max-width:760px), (max-height:680px), (max-aspect-ratio:4/5) {
