@@ -287,7 +287,7 @@ function actions(p, d) {
         list.push({ label: '拍摄' + p.target, cost: { light: d.gear.includes('camera') ? 3 : 12, minutes: 3 }, photo: true });
       } else if (!d.extra) {
         list.push({ label: p.jiudun ? '回收科考记录仪' : '追加全景测绘', hint: '额外 500 分',
-          cost: { light: 19, warmth: 11, nerve: 10, minutes: 8 }, extra: true });
+          cost: { light: 12, warmth: 5, nerve: 5, minutes: p.jiudun ? 2 : 8 }, extra: true });
       }
     }
     if (!d.rested && d.step === p.branch && !d.survey) {
