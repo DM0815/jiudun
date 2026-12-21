@@ -254,6 +254,7 @@ function changeLamp(p, d) {
   if (!d.backups || d.ended || d.paused) return;
   d.backups--;
   d.maxLight = d.light = 55;
+  if (d.event === 'light') d.event = null;
   logAction(p, d, '切换备用灯');
 }
 

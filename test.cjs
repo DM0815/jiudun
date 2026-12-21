@@ -558,3 +558,15 @@ test('主瓶与独立气源、漏气隔离、自动切换和备用灯耗尽', ()
   advance(p, d, 0, 0, .1);
   assert.equal(d.ended, '照明中断');
 });
+
+test('故障期间电量耗尽时，自动换灯立即恢复视野且只用一支备用灯', () => {
+  const p = profile(sites[0]);
+  const d = startDive(sites[0], []);
+  d.event = 'light';
+  d.light = .01;
+  advance(p, d, 0, 0, .1);
+  assert.equal(d.backups, 1);
+  assert.equal(d.event, null);
+  assert.ok(conditions(p, d).visibility > 0);
+  assert.ok(!liveActions(p, d).some(action => action.label === '切换备用灯'));
+});
