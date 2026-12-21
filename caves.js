@@ -130,7 +130,19 @@ function cavePosition(cave, d) {
   return nearest;
 }
 
+function reachableLinePoint(cave, d) {
+  if (d.reel.attached === null) return null;
+  const near = nearestPoint(cave.lines[d.reel.attached], d);
+  if (near.distance > 5) return null;
+  return cave.discs.some(disc => insideDisc(disc, d) && insideDisc(disc, near)) ? near : null;
+}
+
 function caveReturnPath(cave, d) {
+  const linePoint = reachableLinePoint(cave, d);
+  if (linePoint) {
+    const entry = cave.entries[d.reel.attached];
+    return [...entry.filter(pt => pt.along < linePoint.along), linePoint, d];
+  }
   // Each disc is centered on a passage. Swimming to the center of a disc
   // containing the diver cannot cross the wall of a neighboring shaft.
   let center;
@@ -162,7 +174,7 @@ function caveReturnPath(cave, d) {
 
 function onGuideline(cave, d) {
   if (d.reel.recovering) return distance(d, d.reel.nodes.at(-1)) < 8;
-  return d.reel.attached !== null && nearestPoint(cave.lines[d.reel.attached], d).distance <= 5;
+  return !!reachableLinePoint(cave, d);
 }
 
 // The continuous main line leads only to its own marker. The diver must
@@ -173,10 +185,10 @@ function followTarget(cave, d) {
     const end = line.nodes.at(-1);
     return line.nodes.length > 1 && distance(d, end) < 8 ? end : null;
   }
-  if (line.attached === null) return null;
+  const near = reachableLinePoint(cave, d);
+  if (!near) return null;
   const path = cave.lines[line.attached];
-  const near = nearestPoint(path, d);
-  if (near.distance > 5 || distance(d, path[0]) < 1) return null;
+  if (distance(d, path[0]) < 1) return null;
   if (near.distance > 1) return near;
   return pointAt(path, Math.max(path[0].along, near.along - 1.5));
 }

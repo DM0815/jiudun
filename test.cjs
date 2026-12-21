@@ -314,6 +314,27 @@ test('逐洞核查剖面、线轮二次固定、接线存档、循线返航与�
   }
 });
 
+test('九顿交汇处的返程估算跟随已接主线，离线后按所在洞道计算', () => {
+  const site = sites[0], p = profile(site);
+  const d = startDive(site, []);
+  d.x = p.cave.target.x - 2;
+  d.y = p.cave.target.y;
+  d.route = 0;
+  assert.equal(returnGas(p, d), 21);
+  d.reel.attached = 1;
+  // Rejoining the north line adds a short swim at 112 m (28.09 units total).
+  assert.equal(returnGas(p, d), 29);
+  d.x = p.cave.target.x + 2;
+  d.reel.attached = 0;
+  assert.equal(returnGas(p, d), 22);
+  d.x = p.cave.survey.x;
+  d.y = p.cave.survey.y;
+  d.reel.attached = 1;
+  const fromSidePassage = returnGas(p, d);
+  d.reel.attached = null;
+  assert.equal(fromSidePassage, returnGas(p, d));
+});
+
 test('Vrbnik 洞口返程不能穿墙绕到相邻竖井', () => {
   const site = sites.find(s => s.name === 'Grotte Vrbnik');
   const p = profile(site);
