@@ -25,7 +25,10 @@ try {
 } catch {}
 state ||= { logs: [], done: {}, sound: true };
 let site = lookup.get(state.site) || featured[0];
-let gear = ['tank', 'lamp', 'reel'];
+state.cash ??= startingCash;
+state.owned ??= [...(state.dive?.gear || [])];
+state.packed ??= [...state.owned];
+let gear = [...state.packed];
 let dive = state.dive && lookup.has(state.dive.siteId)
   ? restoreDive(lookup.get(state.dive.siteId), state.dive) : null;
 language = state.language || (saved || navigator.language.startsWith('zh') ? 'zh' : 'en');
@@ -56,12 +59,15 @@ const button = (id, label, symbol, type = '') => `<button class="${type}" data-d
 const cta = (id, label) => `<button class="gold cta" data-do="${id}">${label}${icon('right')}</button>`;
 const modes = ['', '舒缓', '挑战', '硬核'];
 function frame(page, background, title = '') {
+  cancelAnimationFrame(animation);
+  clearDirection();
   chart?.destroy();
   chart = null;
   document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
   document.title = language === 'zh' ? '深潜禁区 · 全球潜水模拟器' : 'Deep Limit · World Dive Simulator';
   document.body.className = page;
   $('#backdrop').classList.remove('murky');
+  $('#backdrop').style.backgroundPosition = '';
   $('#backdrop').style.backgroundImage = background ? 'url("assets/' + background + '.webp")' : '';
   $('header').innerHTML = `${title ? `<button data-do="back" class="back">${icon('back')}${title}</button>` : ''}
     <nav><button data-do="language" class="language">${language === 'zh' ? 'English' : '中文'}</button>
@@ -153,9 +159,10 @@ function pickSite(selected) {
   $('#focus').innerHTML = `<img alt="" src="assets/${scene(site)}.webp"><div>
     <b>${countryName(site.country)} · ${t(p.label)} · ${t(modes[p.risk])}</b>
     <h2>${escapeText(siteName(site))}</h2>
-    <p>${introduction(site,p)}</p>
-    ${site.url ? `<a href="${escapeText(site.url)}" target="_blank" rel="noopener noreferrer">${t('潜点资料')} ↗</a>` : `<small>${t('模拟路线')}</small>`}
+    <p>${p.cave?.source ? actionText('拍摄'+p.target) : introduction(site,p)}</p>
+    ${p.cave ? sectionInfo(p) : site.url ? `<a href="${escapeText(site.url)}" target="_blank" rel="noopener noreferrer">${t('潜点资料')} ↗</a>` : `<small>${t('模拟路线')}</small>`}
     </div>${cta('prep',t('准备下潜'))}`;
+  previewSection(p);
 }
 
 function showList() {
@@ -172,120 +179,464 @@ function showList() {
 
 function prep() {
   const p = profile(site);
-  frame('prep', scene(site), t('潜前准备'));
-  const burden = loadout(gear);
-  const extra = burden.drag * 4;
-  const drag = language === 'en' ? `Weight penalty · +${extra}% of base gas per leg above 6 kg.` : `负重惩罚 · 超过 6 kg 后，每段额外消耗基础气量的 ${extra}%。`;
-  main.innerHTML = `<section class="panel">
-    <b>${countryName(site.country)} · ${t(p.label)} · ${t(modes[p.risk])}</b>
-    <h2>${escapeText(siteName(site))}</h2>
-    <p>${introduction(site,p)}</p>
-    <div class="objective">${icon('camera')}${language === 'en' ? `Photograph ${t(p.target)} and return safely` : `拍摄${p.target}，安全返航`}</div>
-    <p>${language === 'en' ? 'Solo · Target' : '单人潜水 · 任务深度'} ${p.depth} m · ${temperatureAt(p, p.depth)} °C · ${flowLabel(p)}</p>
-    <div class="divider"><strong>${t('附加装备')}</strong><span class="${burden.valid?'':'danger'}">¥ ${burden.cost} / 1200　${burden.weight} / 9 kg</span></div>
-    <div class="kits">${Object.entries(equipment).map(([id,item]) =>
-      `<button data-do="gear" data-key="${id}" aria-pressed="${gear.includes(id)}">
-        <strong>${t(item.name)}</strong>${gear.includes(id)?icon('check'):icon('plus')}
-        <small>¥ ${item.cost}　${item.weight} kg</small><span>${t(item.effect)}</span></button>`).join('')}</div>
-    <p class="${burden.valid?'':'danger'}">${burden.valid ? drag : t('超出预算或载重，请卸下部分装备。')}${dive?' ' + t('新下潜会替换上次进度。'):''}</p>
-    <div class="buttons"><button data-do="atlas">${icon('globe')}${t('更换潜点')}</button>
-    <button class="gold" data-do="start" ${burden.valid?'':'disabled'}>${dive?t('重新下潜'):t('开始下潜')}${icon('right')}</button></div>
+  frame('prep', 'outfitter', t('潜水装备店'));
+  const order = loadout(gear, state.owned);
+  const remaining = state.cash - order.cost;
+  const problem = remaining < 0 ? '资金不足' : !order.valid ? '超出载重' : '';
+  const start = order.cost ? '结账下潜' : gear.length ? '开始下潜' : '基础装备下潜';
+  const targetDepth = p.cave ? +swimDepth(p, p.cave.target).toFixed(1) : p.depth;
+  const objective = language === 'en' ? `Photograph ${t(p.target)} and surface` : `拍摄${p.target}，安全返航`;
+  const gearCards = Object.entries(equipment).map(([id, item], index) => {
+    const price = state.owned.includes(id) ? t('已购') : '¥' + item.cost;
+    const selected = gear.includes(id);
+    return `<button data-do="gear" data-key="${id}" aria-pressed="${selected}">
+      <i style="background-position:${index%3*50}% ${Math.floor(index/3)*50}%"></i>
+      <span><strong>${t(item.name)}</strong>
+        <small>${t(item.effect)}</small>
+        <b>${price}</b> · ${item.weight} kg</span>${icon(selected ? 'check' : 'plus')}
+    </button>`;
+  });
+  main.innerHTML = `<section class="shop">
+    <div class="catalog">
+      <div class="wallet"><span>${state.owned.length ? t('账户余额') : t('启动资金')} <b>¥${state.cash}</b></span>
+        <small>${t('购入装备可跨站使用，消耗品用后补购。')}</small></div>
+      <div class="kits">${gearCards.join('')}</div>
+    </div>
+    <section class="bag">
+      <div class="commission" style="background-image:linear-gradient(0deg,#031620,transparent),url(assets/${scene(site)}.webp)">
+        <button data-do="atlas">${icon('globe')}${t('更换潜点')}</button>
+        <h2>${escapeText(siteName(site))}</h2>
+        <small>${targetDepth} m · ${temperatureAt(p, targetDepth)} °C · ${flowLabel(p)} · ${t(p.label)}</small>
+      </div>
+      <div class="brief">
+        <div class="objective">${icon('camera')}${objective}</div>
+        <b>${t('委托报酬')} +¥${fee(p)}</b>
+        ${sectionInfo(p)}
+        <div class="divider"><strong>${t('入水清单')}</strong><button data-do="empty" ${gear.length ? '' : 'disabled'}>${t('清空')}</button></div>
+        <small>${t(p.cave ? '洞潜含双瓶、双调节器、主灯、两支备用灯、备用面镜、75 m 主线轮及相机。' : '基础潜具和相机免费提供。')}</small>
+        <div class="packed">${gear.map(key => `<button data-do="gear" data-key="${key}">${t(equipment[key].name)} ×</button>`).join('')}</div>
+        ${dive ? `<p class="danger">${t('新下潜会替换上次进度。')}</p>` : ''}
+      </div>
+    </section>
+    <div class="checkout">
+      <div>${t('负重')} <strong class="${order.valid ? '' : 'danger'}">${order.weight} / ${maxWeight} kg</strong>
+        <small>${language === 'en' ? 'Gas penalty' : '负重耗气'} +${order.drag * 4}%</small></div>
+      <div>${t('本次采购')} <strong>¥${order.cost}</strong>
+        <small class="${remaining < 0 ? 'danger' : ''}">${t('剩余资金')} ¥${remaining}</small></div>
+      <button class="gold" data-do="start" ${problem ? 'disabled' : ''}>${t(problem || start)}${icon('right')}</button>
+    </div>
   </section>`;
+  previewSection(p);
 }
-
 function flowLabel(p) {
   if (language === 'en') return p.flow > 3 ? 'Strong current' : 'Mild current';
   return p.flow > 3 ? '强流' : '缓流';
 }
 
-function story(p, d) {
-  const en = language === 'en';
-  if (d.event) return t(encounter(p, d).story);
-  if (d.step === 1 && stopTime(d)) {
-    return en ? 'Your depth and time require a simulated stop before surfacing.' : '累计深度和时长已触发模拟减压停留，完成后才能出水。';
-  }
-  if (d.returning) return d.step === 1 ? t('头顶传来水面的声音。再走一段，就能把记录带回去。') : t('沿来路折返，留意剩余气量和照明。');
-  switch (d.step) {
-    case 0: return en ? `Photograph ${t(p.target)}. Only actions use resources. If any meter hits zero, the dive ends.` : '本次任务是拍摄' + p.target + '。选择行动才会消耗资源，任一指标归零即挑战失败。';
-    case 1: return en ? `${t(p.routes[0])} takes longer. ${t(p.routes[1])} costs calm and risks a return trap without a reel.` : p.routes[0] + '耗时更久。' + p.routes[1] + '可以抄近路，但会消耗镇定，缺少线轮还会遭遇返航障碍。';
-    case 2: return d.route === 1 && !d.gear.includes('reel') ? t('你走了捷径。返程将要多处理一次障碍。') : en ? `Next up: ${t(p.junction)}. Check your return gas.` : '前方就是' + p.junction + '。检查返程气量。';
-    case 3: return en ? `You’re close to ${t(p.target)}. Can you still afford the return trip?` : '已经接近' + p.target + '。返航也要逐段消耗资源，是否继续？';
-    case 4:
-      if (d.extra) return t('额外任务完成。把资料带回水面，才能计入日志。');
-      if (d.photo) return p.jiudun ? t('快门落下，岩缝里还有一盏橙灯。是上次考察遗留的记录仪。') : t('照片已经存入相机。现在有机会测绘周围的全景，但要消耗更多资源。');
-      return en ? `You can see ${t(p.target)}. Take the shot or turn back?` : p.target + '出现在眼前。调整相机，还是直接撤离？';
-  }
+let animation;
+const keys = new Set();
+let destination;
+let lastSave = 0;
+
+function clearDirection() {
+  keys.clear();
+  destination = null;
 }
 
-function routeDiagram(p, d) {
-  const cx = 135;
-  const at = step => 22 + 214 * p.levels[step];
-  const goal = cx + p.drift;
-  const left = cx - 59 + p.drift, right = cx + 59 + p.drift;
-  const path = (points, active) => `<polyline points="${points}" stroke="${active ? '#ffca54' : '#668c9b'}" stroke-width="2" fill="none"/>`;
-  const node = (x, step, selected, text, below = false) => {
-    const y = at(step);
-    const here = selected && d.step === step;
-    return `<circle cx="${x}" cy="${y}" r="5" fill="${here ? '#ffca54' : '#c2ebf0'}"/>
-      ${here ? `<circle cx="${x}" cy="${y}" r="10" fill="none" stroke="#ffca54"/>` : ''}
-      <text x="${x}" y="${y + (below ? 23 : -12)}" text-anchor="middle" fill="currentColor">${t(text)}</text>`;
-  };
-  const sideX = p.branch === 2 && d.route !== 1 ? 16 : 254;
-  const origin = p.branch === 2 ? (d.route === 1 ? right : left) : p.branch === 1 ? cx : goal;
-  const side = at(p.branch) - 15;
-  return `<svg class="diagram" viewBox="0 0 270 272" aria-label="${t('模拟路线剖面')}">
-    ${path(cx + ',22 ' + cx + ',' + at(1), d.step >= 1)}
-    ${[left,right].map((x,i)=>path(`${cx},${at(1)} ${x},${at(2)} ${goal},${at(3)}`, d.route === i)).join('')}
-    ${path(`${goal},${at(3)} ${goal},236`, d.peak === p.depth)}
-    <g stroke-dasharray="4 4">${path(`${origin},${at(p.branch)} ${sideX},${side}`,d.survey)}</g>
-    <rect x="${sideX-4}" y="${side-4}" width="8" height="8" fill="${d.survey?'#ffca54':'#80e7e5'}"/>
-    ${node(cx,0,true,t('水面'))}${node(cx,1,true,'')}
-    ${node(left,2,!d.route,p.routes[0])}${node(right,2,d.route===1,p.routes[1])}
-    ${node(goal,3,true,p.junction,true)}${node(goal,4,true,p.goal,true)}
-  </svg>`;
+function pauseDive(paused) {
+  if (!dive || document.body.className !== 'dive') return;
+  dive.paused = paused;
+  clearDirection();
+  save();
+  diveScreen();
 }
 
 function diveScreen() {
-  const d = dive;
   const p = profile(site);
-  frame('dive', scene(site, d), t('保存并返回'));
-  const gas = returnGas(p, d);
-  const water = conditions(p, d);
-  const fast = d.pace === 'fast';
-  $('#backdrop').classList.toggle('murky', d.cloud);
+  const d = dive;
   const en = language === 'en';
-  main.innerHTML = `<section class="hud">${Object.entries(stats).map(([k,label]) => {
-    const pct = d[k] / (k === 'gas' ? d.maxGas : k === 'light' ? d.maxLight : 100) * 100;
-    return `<div class="${pct <= 25 ? 'danger' : ''}">${t(label)} <strong>${d[k]}</strong><div class="meter"><i style="width:${pct}%"></i></div></div>`;
-  }).join('')}</section>
-  <section class="telemetry">
-    <strong>${depthAt(p,d.step)} <small>m</small></strong>
-    <span>${d.minutes} ${t('分钟')}</span>
-    <span class="${d.gas <= gas+10?'danger':''}">${t('返程基础耗气')} ${gas}</span>
-    ${routeDiagram(p,d)}
+  frame('dive', scene(site, d), t('保存并返回'));
+  main.innerHTML = `<div class="liveHud">
+    <div class="diveSite">${escapeText(siteName(site))}</div>
+    <section class="hud">${Object.entries(stats).map(([key, label]) =>
+      `<div id="meter-${key}">${t(label)} <strong></strong><div class="meter"><i></i></div></div>`).join('')}</section>
+    <div class="readings"><strong id="depth"></strong><span id="elapsed"></span><span id="gas"></span><span id="water"></span><span id="equipment"></span></div>
+  </div>
+  <div id="waterway">
+    <canvas id="course"></canvas>
+    <div class="marker exit">${en ? 'Exit' : '出口'} ↑</div>
+    <div class="marker side">${en ? 'Survey' : '调查'} +¥80</div>
+    <div class="marker shot">${icon('camera')}<span></span></div>
+    ${p.cave ? (p.cave.labels || []).map(([x,z,label]) =>
+      `<div class="lane" style="left:${50+x/1.2}%;top:${.86*z*100/p.depth}%">${t(label)}</div>`).join('') :
+      `<div class="lane left">${t(p.routes[0])}</div><div class="lane right">${t(p.routes[1])}</div>`}
+    ${p.cave ? `<small class="scale">${t(p.cave.practice ? '虚构练习场' : '资料推演剖面')}</small>` : ''}
+    <div class="swimmer"><img src="assets/swimmer.webp" alt=""></div>
+  </div>
+  <section class="console">
+    ${p.cave ? '<div class="lineStatus"></div>' : ''}
+    <div class="guidance" aria-live="polite"></div>
+    <div class="commands"></div>
+    <div class="tools">
+      ${p.cave ? '<button data-do="line"></button><button data-do="follow"></button>' : ''}
+      <button data-do="pause">${en ? 'Pause' : '暂停'} · P</button>
+      <button data-do="pace" aria-pressed="${d.pace === 'fast'}">${t(d.pace === 'fast' ? '减速' : '加速')}</button>
+      ${d.gear.includes('tank') ? '<button data-do="tank"></button>' : ''}
+      ${['heat','cell','pack'].filter(id => d.gear.includes(id) && !(id === 'heat' && d.heatUsed)).map(id =>
+        `<button data-do="use" data-key="${id}">${t(equipment[id].name)}</button>`).join('')}
+      <small>${en ? 'WASD / arrows or tap to swim' : 'WASD / 方向键或点按水域游动'}</small>
+    </div>
   </section>
-  <section class="instruments">
-    <span>${water.pressure.toFixed(1)} ATA · ${water.temp} °C · ${flowLabel(p)}</span>
-    <span>${en ? 'Gas draw' : '耗气速率'} ${water.litres} L/min · ${en ? 'Visibility' : '能见度'} ${water.visibility} m</span>
-    ${d.leak ? `<b>${en ? 'Active leak' : '持续漏气'}</b>` : ''}
-    ${stopTime(d) ? `<b>${en ? 'Stop' : '停留'} ${stopTime(d)} min</b>` : ''}
-    ${!d.event ? `<button data-do="pace" aria-pressed="${fast}">${fast
-      ? (en ? 'Fast · Slow down' : '快速 · 切换平稳')
-      : (en ? 'Steady · Speed up' : '平稳 · 切换快速')}</button>` : ''}
-  </section>
-  <section class="decisions">
-    <b>${escapeText(siteName(site))}　/　${d.returning?t('返航'):t('探索')}　${d.photo?t('已拍摄'):t('目标')+' · '+t(p.target)}</b>
-    <h2>${d.event ? t('突发状况') : t(stageName(p,d))}</h2>
-    <p>${story(p,d)}</p>
-    <div class="choices">${actions(p,d).map((a,i)=>{
-      const costs = Object.entries(stats).filter(([k])=>a.cost[k]).map(([k,label])=>
-        t(label) + (a.cost[k] > 0 ? ' −' : ' +') + Math.abs(a.cost[k])).join('　');
-      const fatal = Object.keys(stats).some(k => a.cost[k] >= d[k]);
-      return `<button data-do="act" data-index="${i}" class="${fatal?'fatal':''}">
-        <strong>${actionText(a.label)}</strong> <em>${fatal?t('将失败'):t(a.hint || '')}</em>
-        <small>${a.cost.minutes ? a.cost.minutes + " min · " : ""}${costs}</small>${icon('right')}</button>`;
-    }).join('')}</div>
-  </section>`;
+  ${d.paused ? `<div class="paused"><section class="panel">
+    <b>${escapeText(siteName(site))} · ${en ? 'Paused' : '已暂停'}</b>
+    <h2>${actionText('拍摄' + p.target)}</h2>
+    <p>${en ? 'Swim with WASD, arrow keys or tap a destination. Follow the passages. Approach the camera marker, take the photo and return to the exit. Press 1 or 2 to choose an action. Gas drains even when you stop.' : '用 WASD、方向键或点击水域游动。沿可通行的水域探索，靠近相机标记拍照，再游回上方出口。按数字键或点击处理状况。原地停留也会耗气。'}</p>
+    ${p.cave ? `<p>${t('在出口固定线轮，潜入后二次固定，游到金色圆环连接主线。按 G 循线返航，在原接点按 F 解开，再按 G 沿青线回收，最后按 F 收好线轮。')}</p>${sectionInfo(p)}` : ''}
+    ${cta('pause',t('继续潜水'))}</section></div>` : ''}`;
+  previewSection(p);
+  const field = $('#waterway');
+  field.classList.toggle('still', d.paused);
+  field.classList.toggle('cavern', !!p.cave);
+  const canvas = $('#course');
+  const diver = $('.swimmer');
+  const point = event => {
+    if (d.paused || d.busy) return;
+    const rect = field.getBoundingClientRect();
+    d.following = false;
+    destination = {
+      x: Math.max(-50, Math.min(50, ((event.clientX - rect.left) / rect.width - .5) * 120)),
+      y: Math.max(0, Math.min(100, ((event.clientY - rect.top) / rect.height - .07) * 100 / .86)),
+    };
+  };
+  field.onpointerdown = event => {
+    field.setPointerCapture(event.pointerId);
+    point(event);
+  };
+  field.onpointermove = event => {
+    if (field.hasPointerCapture(event.pointerId)) point(event);
+  };
+  function locate(selector, point) {
+    const marker = $(selector);
+    marker.style.left = (50 + point.x / 1.2) + '%';
+    marker.style.top = (7 + point.y * .86) + '%';
+  }
+  locate('.side', p.cave?.survey || {x:p.surveyX, y:63});
+  locate('.shot', p.cave?.target || {x:p.drift, y:96});
+  let last = performance.now();
+  let previousCommands = '';
+  let previousScene;
+  function update(now) {
+    if (d !== dive || document.body.className !== 'dive') return;
+    let elapsed = Math.min(1, (now - last) / 1000);
+    last = now;
+    const dx = Number(keys.has('d') || keys.has('arrowright')) - Number(keys.has('a') || keys.has('arrowleft'));
+    const dy = Number(keys.has('s') || keys.has('arrowdown')) - Number(keys.has('w') || keys.has('arrowup'));
+    if (dx || dy) destination = null;
+    while (!d.paused && elapsed > 0 && !d.ended) {
+      const seconds = Math.min(.05, elapsed);
+      if (destination && Math.hypot(destination.x - d.x, destination.y - d.y) < .6) destination = null;
+      advance(p, d, destination ? destination.x - d.x : dx, destination ? destination.y - d.y : dy, seconds);
+      elapsed -= seconds;
+    }
+    if (d.ended) {
+      finish();
+      return;
+    }
+    if (now - lastSave > 2000) {
+      lastSave = now;
+      save();
+    }
+    const background = scene(site, d);
+    if (background !== previousScene) {
+      $('#backdrop').style.backgroundImage = 'url("assets/' + background + '.webp")';
+      previousScene = background;
+    }
+    $('#backdrop').classList.toggle('murky', d.cloud || d.event === 'mask');
+    $('#backdrop').style.backgroundPosition = (50 + d.x * .45) + '% ' + d.y + '%';
+    const depth = swimDepth(p, d);
+    const water = conditions(p, d, depth);
+    const gas = returnGas(p, d);
+    $('#depth').textContent = depth.toFixed(1) + ' m';
+    $('#elapsed').textContent = d.minutes.toFixed(1) + ' min';
+    const status = [(d.onStage ? '' : '▸ ') + t('主瓶') + ' ' + Math.ceil(mainPressure(d)) + ' bar'];
+    if (d.gear.includes('tank')) {
+      status.push((d.onStage ? '▸ ' : '') + t('备瓶') + ' ' + Math.ceil(d.stageBar) + ' bar');
+      const toggle = $('[data-do="tank"]');
+      toggle.textContent = t(d.onStage ? '切回主气瓶' : '切到备用气瓶');
+      toggle.disabled = !!d.busy || (d.onStage ? mainPressure(d) : d.stageBar) <= .01;
+      toggle.setAttribute('aria-pressed', d.onStage);
+    }
+    status.push(t('备用灯') + ' ×' + d.backups);
+    if (d.heating) status.push(t('供热') + ' ' + Math.ceil(d.heating) + ' s');
+    $('#equipment').textContent = status.join(' · ');
+    $('#gas').textContent = t('返程基础耗气') + ' ≈ ' + gas;
+    $('#gas').classList.toggle('danger', d.gas <= gas + 10);
+    $('#water').textContent = water.temp + ' °C · ' + water.pressure.toFixed(1) + ' ATA · ' + water.litres + ' L/min · ' +
+      (en ? 'Vis ' : '能见度 ') + water.visibility + ' m · ' + (current(p,d) > 0 ? '→' : '←') + ' ' + flowLabel(p);
+    for (const key of Object.keys(stats)) {
+      const meter = $('#meter-' + key);
+      const pct = d[key] / (key === 'gas' ? d.maxGas : key === 'light' ? d.maxLight : 100) * 100;
+      meter.classList.toggle('danger', pct <= 25);
+      meter.querySelector('strong').textContent = Math.ceil(d[key]);
+      meter.querySelector('i').style.width = pct + '%';
+    }
+    $('.exit').hidden = d.y < 9 && Math.abs(d.x) < 12;
+    diver.style.left = (50 + d.x / 1.2) + '%';
+    diver.style.top = (7 + d.y * .86) + '%';
+    diver.style.transform = `translate(-50%,-50%) scaleX(${d.facing})`;
+    $('.side').hidden = d.survey || (p.cave && distance(p.cave.survey,p.cave.target) < 12);
+    $('.shot').hidden = d.extra || interaction(p, d) === 'photo';
+    $('.shot span').textContent = d.photo ? '+¥120' : t('目标');
+    drawCourse(canvas, p, d);
+    let message = d.photo ? (en ? 'Return to the exit ↑' : '影像已保存，游回上方出口 ↑') : actionText('拍摄' + p.target);
+    if (interaction(p,d) === 'extra') message = t(p.jiudun
+      ? '快门落下，岩缝里还有一盏橙灯。是上次考察遗留的记录仪。'
+      : '照片已经存入相机。现在有机会测绘周围的全景，但要消耗更多资源。');
+    if (p.cave && !d.departed && !d.reel.nodes.length) message += en ? ' · F to tie off' : ' · 按 F 固定线轮';
+    else if (p.cave && !d.reel.secondary && d.reel.nodes.length && !d.reel.recovering) message = t('潜入后按 F 二次固定，再到金色圆环接主线。');
+    else if (!d.departed) message += en ? ' · Swim down to begin ↓' : ' · 向下游动 ↓';
+    if (d.leak) message = (en ? 'Active leak · ' : '持续漏气 · ') + message;
+    if (d.event) message = t(encounter(p, d).story);
+    if (d.task) message = (d.task.type === 'exit' ? t('完成模拟减压停留') : actionText(d.task.label)) + ' · ' + d.busy.toFixed(1) + ' s';
+    if (p.cave) {
+      const line = d.reel;
+      const follow = $('[data-do="follow"]');
+      follow.hidden = !(d.following || followTarget(p.cave, d));
+      follow.textContent = t(d.following ? '停止循线' : '循线返航') + ' · G';
+      follow.setAttribute('aria-pressed', !!d.following);
+      const action = reelAction(p.cave,d);
+      const button = $('[data-do="line"]');
+      button.hidden = !action;
+      button.textContent = action ? t(action) + ' · F' : '';
+      const status = line.full ? '线已放尽' : line.attached !== null ? '主线已连接' :
+        line.recovering ? '沿青线回收' : action === '设置二次固定' ? '可做二次固定' : line.nodes.length ? '前往金色接点' : '主线未连接';
+      $('.lineStatus').textContent = t(status) + ' · ' + line.used.toFixed(1) + ' / ' + line.capacity + ' m';
+      $('.lineStatus').classList.toggle('danger', line.full || (d.progress > .35 && !onGuideline(p.cave, d)));
+    }
+    const guidance = $('.guidance');
+    if (guidance.textContent !== message) guidance.textContent = message;
+    $('.guidance').classList.toggle('warning', !!d.event || d.leak);
+    const commands = liveActions(p,d).map(({ label, cost }, index) => {
+      const impacts = Object.entries(stats).filter(([k]) => cost[k]).map(([k,name]) => t(name) + (cost[k] > 0 ? ' −' : ' +') + Math.abs(cost[k]));
+      return `<button data-do="act" data-index="${index}">${index+1} · ${actionText(label)}
+        <small>${[cost.seconds + ' s', ...impacts].join(' · ')}</small></button>`;
+    }).join('');
+    if (commands !== previousCommands) {
+      $('.commands').innerHTML = commands;
+      previousCommands = commands;
+    }
+    if (!d.paused) animation = requestAnimationFrame(update);
+  }
+  update(last);
+}
+
+const limestone = new Image();
+limestone.src = 'assets/limestone.webp';
+
+function previewSection(p) {
+  const preview = $('.previewSection');
+  if (!preview) return;
+  const ctx = preview.getContext('2d');
+  const w = preview.width, h = preview.height;
+  ctx.drawImage(sectionLayer(p.cave,w,h,2),0,0);
+  const x = value => w * (.5 + value / 120);
+  const y = value => h * (.07 + value * .0086);
+  drawLines(ctx,p.cave,{reel:initialReel([])},x,y,2);
+  ctx.fillStyle = '#ffca54';
+  ctx.beginPath();
+  ctx.arc(x(p.cave.target.x), y(p.cave.target.y), 8, 0, 2*Math.PI);
+  ctx.fill();
+}
+
+function sectionInfo(p) {
+  if (!p.cave) return '';
+  const {source, map, report, zh, en} = p.cave;
+  if (!source) return '<small>' + t('缺少剖面资料 · 虚构练习场') + '</small>';
+  const link = (url, title) => url ? `<a href="${escapeText(url)}" target="_blank" rel="noopener noreferrer">${t(title)} ↗</a>` : '';
+  return `<details class="surveyInfo">
+    <summary>${t(p.cave.practice ? '缺少剖面资料 · 虚构练习场' : '地貌资料与剖面依据')}</summary>
+    <p>${escapeText(language === 'en' ? en : zh)}</p>
+    <canvas class="previewSection" width="800" height="440" aria-label="${t(p.cave.practice ? '虚构练习场' : '资料推演剖面')}"></canvas>
+    <small>${t(p.cave.practice ? '缺少剖面资料 · 虚构练习场' : '依据公开描述绘制，洞宽、线位及局部走向为游戏推演。')}</small>
+    ${link(source,'潜点资料')} ${link(map,'公开图件')} ${link(report,'现场记录')}
+  </details>`;
+}
+
+function sectionLayer(cave, w, h, ratio) {
+  const layer = document.createElement('canvas');
+  layer.width = w;
+  layer.height = h;
+  const ctx = layer.getContext('2d');
+  ctx.fillStyle = '#00121f';
+  ctx.fillRect(0,0,w,h);
+  if (limestone.naturalWidth) {
+    ctx.globalAlpha = .48;
+    ctx.drawImage(limestone,0,0,w,h);
+    ctx.globalAlpha = 1;
+  }
+  ctx.save();
+  ctx.translate(.5*w,.07*h);
+  ctx.scale(w/120,h*.0086);
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.beginPath();
+  for (const pt of cave.discs) {
+    ctx.moveTo(pt.x + pt.r, pt.y);
+    ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI*2);
+  }
+  ctx.fill();
+  ctx.restore();
+  // Light falls away from the opening. Keep the scene artwork behind the
+  // section from showing unrelated ropes through the navigable passages.
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-over';
+  const water = ctx.createRadialGradient(w/2, 0, 0, w/2, 0, h);
+  water.addColorStop(0, '#1788a4');
+  water.addColorStop(.38, '#08455f');
+  water.addColorStop(1, '#021323');
+  ctx.fillStyle = water;
+  ctx.fillRect(0,0,w,h);
+  ctx.restore();
+  const step = [1,2,5,10,20,25,50].find(v => cave.depth/v <= 7) || 50;
+  ctx.font = (11*ratio) + 'px monospace';
+  ctx.fillStyle = '#bfedf6';
+  ctx.strokeStyle = '#a4eafa44';
+  for (let z = 0; z <= cave.depth; z += step) {
+    const y = h * (.07 + .86*z/cave.depth);
+    ctx.fillText(z+'m', 5*ratio,y);
+    ctx.beginPath();
+    ctx.moveTo(0,y+4*ratio);
+    ctx.lineTo(32*ratio,y+4*ratio);
+    ctx.stroke();
+  }
+  const scale = [1,2,5,10,20,50,100,200,500].find(v => v >= cave.span/10) || 1000;
+  const bar = w * scale / (1.2 * cave.span);
+  ctx.fillStyle = '#bfedf6';
+  ctx.fillRect(w - bar - 8*ratio, h - 8*ratio, bar, 2*ratio);
+  ctx.textAlign = 'right';
+  ctx.fillText(scale + ' m', w - 8*ratio, h - 12*ratio);
+  return layer;
+}
+
+function drawLines(ctx, cave, d, x, y, ratio) {
+  function line(points, color) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = ratio * 1.8;
+    ctx.beginPath();
+    for (const pt of points) ctx.lineTo(x(pt.x),y(pt.y));
+    ctx.stroke();
+  }
+  function marker(pt, color, radius) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x(pt.x),y(pt.y),radius*ratio,0,Math.PI*2);
+    ctx.fill();
+  }
+  for (const [index, path] of cave.lines.entries()) {
+    const color = index === d.reel.attached ? '#83ffe5' : '#ffe1a0';
+    line(path, color);
+    marker(path[0], '#02131c', 8);
+    marker(path[0], color, 6);
+    marker(path[0], '#02131c', 3);
+    for (let i=1; i<path.length; i++) {
+      const a = path[i-1], b = path[i];
+      if (distance(a,b) < 10) continue;
+      ctx.save();
+      ctx.translate((x(a.x)+x(b.x))/2, (y(a.y)+y(b.y))/2);
+      ctx.rotate(Math.atan2(y(a.y)-y(b.y), x(a.x)-x(b.x)));
+      ctx.scale(ratio,ratio);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(6,0);
+      ctx.lineTo(-5,-4);
+      ctx.lineTo(-5,4);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+  const { nodes, attached, recovering } = d.reel;
+  if (nodes.length) {
+    line(attached !== null || recovering ? nodes : [...nodes, d], '#72fff1');
+    marker(nodes[0], '#72fff1', 4);
+    if (d.reel.secondary) marker(d.reel.secondary, '#72fff1', 4);
+    if (attached !== null) {
+      const ring = cave.lines[attached][0];
+      ctx.fillStyle = '#fff5b8';
+      ctx.fillRect(x(ring.x) - 3*ratio, y(ring.y) - 3*ratio, 6*ratio, 6*ratio);
+    }
+    if (recovering) marker(nodes.at(-1), '#ffca54', 6);
+  }
+}
+
+function drawCourse(canvas, p, d) {
+  const ratio = Math.min(2, devicePixelRatio);
+  const w = Math.round(canvas.clientWidth * ratio);
+  const h = Math.round(canvas.clientHeight * ratio);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  const ctx = canvas.getContext('2d');
+  const x = value => w * (.5 + value / 120);
+  const y = value => h * (.07 + value * .0086);
+  ctx.clearRect(0, 0, w, h);
+  if (p.cave) {
+    if (!canvas.layer || canvas.layer.width !== w || canvas.layer.height !== h || canvas.loaded !== limestone.naturalWidth) {
+      canvas.layer = sectionLayer(p.cave, w, h, ratio);
+      canvas.loaded = limestone.naturalWidth;
+    }
+    ctx.drawImage(canvas.layer,0,0);
+    const light = ctx.createRadialGradient(x(d.x), y(d.y), 0, x(d.x), y(d.y), w*.15);
+    light.addColorStop(0, '#99efff40');
+    light.addColorStop(1, '#99efff00');
+    ctx.fillStyle = light;
+    ctx.fillRect(0,0,w,h);
+    drawLines(ctx,p.cave,d,x,y,ratio);
+    if (d.cloud || d.event === 'mask' || d.event === 'light') {
+      const fog = ctx.createRadialGradient(x(d.x), y(d.y), 0, x(d.x), y(d.y), w*.22);
+      fog.addColorStop(0, '#00132211');
+      fog.addColorStop(1, d.cloud ? '#405158dc' : '#000914dc');
+      ctx.fillStyle = fog;
+      ctx.fillRect(0,0,w,h);
+    }
+  } else {
+    drawRidge(ctx,p,d,x,y,w,h,ratio);
+  }
+  if (destination) {
+    ctx.beginPath();
+    ctx.arc(x(destination.x), y(destination.y), 7 * ratio, 0, 2*Math.PI);
+    ctx.strokeStyle = '#ffca54';
+    ctx.stroke();
+  }
+}
+
+function drawRidge(ctx,p,d,x,y,w,h,ratio) {
+  ctx.lineWidth = ratio * 1.4;
+  ctx.beginPath();
+  for (let level = 25; level <= 67; level += .5) ctx.lineTo(x(ridge(p, level)), y(level));
+  for (let level = 67; level >= 25; level -= .5) ctx.lineTo(x(-ridge(p, level)), y(level));
+  ctx.closePath();
+  ctx.fillStyle = '#01121c';
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  if (limestone.naturalWidth) {
+    ctx.globalAlpha = .85;
+    ctx.drawImage(limestone, x(-26), y(25), w * 52/120, h * .42);
+  }
+  ctx.restore();
+  ctx.strokeStyle = '#83cadd77';
+  ctx.stroke();
+  ctx.setLineDash([4*ratio,6*ratio]);
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(x(0),y(0));
+    ctx.lineTo(x(side * 30),y(46));
+    ctx.lineTo(x(side * 21),y(61));
+    ctx.lineTo(x(p.drift),y(96));
+    ctx.strokeStyle = d.step === 2 && side === Math.sign(d.x) ? '#ffca54' : '#affaff88';
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
 }
 
 function finish() {
@@ -293,11 +644,15 @@ function finish() {
   const ok = d.ended === '安全出水';
   const success = ok && d.photo;
   const record = { siteId: d.siteId, result: success ? '任务完成' : ok ? '提前撤回' : d.ended,
-    minutes: d.minutes, peak: d.peak, points: score(d), step: d.step, route: d.route, history: d.history, trace: d.trace, gas: d.gas, extra: d.extra };
+    minutes: d.minutes, peak: d.peak, points: score(d), step: d.step, route: d.route, history: d.history, trace: d.trace, gas: Math.ceil(d.gas), extra: d.extra };
+  record.income = payout(profile(site), d);
+  record.spent = d.spent || 0;
+  state.cash += record.income;
   state.logs.unshift(record);
   state.logs.length = Math.min(state.logs.length, 100);
   if (success) state.done[site.id] = Math.max(record.points, state.done[site.id] || 0);
   dive = null;
+  gear = [...state.packed];
   save();
   resultScreen();
 }
@@ -318,6 +673,7 @@ function resultScreen() {
     <h2>${t(record.result)}</h2>
     <p>${success ? captured : ok ? t('平安出水，摄影任务留待下次。') : failed}</p>
     <div class="objective">${t('最深')} ${record.peak} m　${t('用时')} ${record.minutes} ${t('分钟')}　${t('剩余气量')} ${record.gas}</div>
+    <p><b>${t('本次收入')} +¥${record.income}</b> · ${t('账户余额')} ¥${state.cash}</p>
     ${timeline(record)}
     <div class="buttons"><button data-do="prep">${t('再次挑战')}</button>${cta('atlas',t('探索世界'))}</div>
   </section>`;
@@ -340,6 +696,7 @@ function logbook() {
     ${!state.logs.length?`<p>${t('完成第一次潜水后，在这里查看航迹与得分。')}</p>`:''}
     ${state.logs.map(row=>`<details>
       <summary>${escapeText(siteName(lookup.get(row.siteId)))} · ${t(row.result)}<small>${row.peak} m　${row.minutes} ${t('分钟')}　${row.points} ${t('分')}</small></summary>
+      ${row.income === undefined ? '' : `<small>${t('本次采购')} ¥${row.spent} · ${t('本次收入')} +¥${row.income}</small>`}
       ${timeline(row)}</details>`).join('')}
     ${cta('atlas',t('探索世界'))}</section>`;
 }
@@ -362,10 +719,34 @@ document.addEventListener('click', async event => {
       render[document.body.className]();
       break;
     }
-    case 'pace':
-      dive.pace = dive.pace === 'steady' ? 'fast' : 'steady';
+    case 'tank':
+      switchTank(profile(site), dive);
       save();
-      diveScreen();
+      break;
+    case 'follow':
+      if (dive.paused) break;
+      clearDirection();
+      dive.following = !dive.following && !!followTarget(profile(site).cave, dive);
+      break;
+    case 'line':
+      if (dive.paused) break;
+      handleReel(profile(site), dive);
+      save();
+      break;
+    case 'pause': pauseDive(!dive.paused); break;
+    case 'use':
+      if (dive.paused) break;
+      if (!useSupply(state, dive, key)) break;
+      logAction(profile(site), dive, equipment[key].name);
+      save();
+      control.remove();
+      break;
+    case 'pace':
+      if (dive.paused) break;
+      dive.pace = dive.pace === 'steady' ? 'fast' : 'steady';
+      control.setAttribute('aria-pressed', dive.pace === 'fast');
+      control.textContent = t(dive.pace === 'fast' ? '减速' : '加速');
+      save();
       break;
     case 'back': back(); break;
     case 'sound':
@@ -400,6 +781,7 @@ document.addEventListener('click', async event => {
     case 'reset': chart.reset(); break;
     case 'log': logbook(); break;
     case 'prep': save(); prep(); break;
+    case 'empty': gear = []; prep(); break;
     case 'gear': {
       const offset = main.scrollTop;
       gear = gear.includes(key) ? gear.filter(k=>k!==key) : [...gear,key];
@@ -407,24 +789,49 @@ document.addEventListener('click', async event => {
       main.scrollTop = offset;
       break;
     }
-    case 'start':
-      dive = startDive(site,gear);
+    case 'start': {
+      const nextDive = checkout(state, site, gear);
+      if (!nextDive) break;
+      dive = nextDive;
       save();
       diveScreen();
       break;
+    }
     case 'resume':
       site = lookup.get(dive.siteId);
       gear = [...dive.gear];
       diveScreen();
       break;
     case 'act':
-      takeAction(profile(site), dive, +index);
+      if (dive.paused) break;
+      beginTask(profile(site), dive, +index);
       if (dive.ended) finish();
-      else { save(); diveScreen(); }
+      else { destination = null; save(); }
       break;
   }
 });
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !document.fullscreenElement && document.body.className !== 'home') back();
+  if (document.body.className !== 'dive' || event.ctrlKey || event.metaKey || event.altKey) return;
+  const key = event.key.toLowerCase();
+  if (key === 'g' && !event.repeat) $('[data-do="follow"]')?.click();
+  if (key === 'f' && !event.repeat) $('[data-do="line"]')?.click();
+  if (key === 'p' && !event.repeat) pauseDive(!dive.paused);
+  if (dive.paused) return;
+  if (['arrowup','arrowdown','arrowleft','arrowright','w','a','s','d'].includes(key)) {
+    event.preventDefault();
+    keys.add(key);
+  }
+  if (/^[1-4]$/.test(key) && !event.repeat) {
+    document.querySelectorAll('[data-do="act"]')[Number(key) - 1]?.click();
+  }
+});
+document.addEventListener('keyup', event => keys.delete(event.key.toLowerCase()));
+window.addEventListener('blur', () => pauseDive(true));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) pauseDive(true);
+});
+window.addEventListener('pagehide', () => {
+  if (document.body.className === 'dive') save();
 });
 home();
