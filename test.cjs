@@ -274,6 +274,11 @@ test('逐洞核查剖面、线轮二次固定、接线存档、循线返航与�
     assert.match(cave.source, /^https?:\/\//);
     assert.ok(cave.zh && cave.en && cave.span > 0 && cave.depth > 0);
     assert.ok(inWater(cave, cave.target) && inWater(cave, cave.survey));
+    for (const path of cave.paths) {
+      if (cave.entries.includes(path)) continue;
+      const [junction] = path;
+      assert.ok(cave.entries[0].some(pt => pt.x === junction.x && pt.y === junction.y), site.name);
+    }
     for (const [index, path] of cave.entries.entries()) {
       let d = startDive(site, ['suit', 'fins'], 1);
       handleReel(p, d);
@@ -307,6 +312,25 @@ test('逐洞核查剖面、线轮二次固定、接线存档、循线返航与�
       assert.equal(d.ended, '安全出水', site.name);
     }
   }
+});
+
+test('达哈卜调查点返程须先下潜穿过 59 米拱门', () => {
+  const site = sites.find(s => s.name === '达哈卜蓝洞');
+  const p = profile(site);
+  const d = startDive(site, []);
+  const { survey, target } = p.cave;
+  d.x = target.x;
+  d.y = target.y;
+  const fromArch = returnGas(p, d);
+  d.x = survey.x;
+  d.y = survey.y;
+  const projection = cavePosition(p.cave, d);
+  assert.equal(inWater(p.cave, { x: (projection.x + d.x) / 2, y: (projection.y + d.y) / 2 }), false);
+  // The outer shaft and the entire entry passage together cost 24.59 gas units.
+  assert.ok(fromArch < 25);
+  assert.equal(returnGas(p, d), 25);
+  d.reel.attached = 0;
+  assert.equal(returnGas(p, d), 25);
 });
 
 test('岩壁阻挡直穿，线轮放尽时须先回收', () => {

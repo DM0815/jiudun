@@ -126,6 +126,29 @@ function cavePosition(cave, d) {
   return nearest;
 }
 
+function caveReturnPath(cave, d) {
+  // Prefer the marked route at a shared junction, but locate the diver on
+  // the whole section before estimating the swim back to that junction.
+  let path = cave.entries[d.reel.attached ?? d.route] || cave.entries[0];
+  let near = nearestPoint(path, d);
+  for (const candidate of cave.paths) {
+    if (candidate === path) continue;
+    const point = nearestPoint(candidate, d);
+    if (point.distance < near.distance) {
+      path = candidate;
+      near = point;
+    }
+  }
+  const route = path.filter(pt => pt.along < near.along);
+  // Every side passage starts at a surveyed or modeled node of the first entry.
+  if (!cave.entries.includes(path)) {
+    const entry = cave.entries[0];
+    const junction = entry.findIndex(pt => distance(pt, path[0]) === 0);
+    route.unshift(...entry.slice(0, junction));
+  }
+  return [...route, near, d];
+}
+
 function onGuideline(cave, d) {
   if (d.reel.recovering) return distance(d, d.reel.nodes.at(-1)) < 8;
   return d.reel.attached !== null && nearestPoint(cave.lines[d.reel.attached], d).distance <= 5;

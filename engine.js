@@ -350,14 +350,11 @@ function returnGas(p, d) {
   }
   let litres = 0;
   if (p.cave) {
-    const route = d.reel.attached ?? cavePosition(p.cave, d).route;
-    const path = p.cave.entries[route];
-    const near = nearestPoint(path, d);
-    litres = leg(near.distance, swimDepth(p, d));
-    for (let i = 1; i < path.length && path[i - 1].along < near.along; i++) {
+    const path = caveReturnPath(p.cave, d);
+    for (let i = 1; i < path.length; i++) {
       const start = path[i - 1];
-      const end = path[i].along > near.along ? near : path[i];
-      litres += leg(end.along - start.along, (swimDepth(p, start) + swimDepth(p, end)) / 2);
+      const end = path[i];
+      litres += leg(distance(start, end), (swimDepth(p, start) + swimDepth(p, end)) / 2);
     }
   } else {
     const x = Math.abs(d.x);
