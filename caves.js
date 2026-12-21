@@ -109,9 +109,13 @@ function getSection(site, n, depth) {
   return compiledSections.get(site.id);
 }
 
+function insideDisc(disc, point) {
+  return (disc.x - point.x) ** 2 + (disc.y - point.y) ** 2 <= disc.r ** 2;
+}
+
 function inWater(cave, point) {
   if (point.y < 0 || point.y > 100 || Math.abs(point.x) > 50) return false;
-  return cave.discs.some(pt => (pt.x - point.x) ** 2 + (pt.y - point.y) ** 2 <= pt.r ** 2);
+  return cave.discs.some(pt => insideDisc(pt, point));
 }
 
 function cavePosition(cave, d) {
@@ -127,18 +131,25 @@ function cavePosition(cave, d) {
 }
 
 function caveReturnPath(cave, d) {
-  // Prefer the marked route at a shared junction, but locate the diver on
-  // the whole section before estimating the swim back to that junction.
+  // Each disc is centered on a passage. Swimming to the center of a disc
+  // containing the diver cannot cross the wall of a neighboring shaft.
+  let center;
+  for (const disc of cave.discs) {
+    if (!insideDisc(disc, d)) continue;
+    if (!center || distance(disc, d) < distance(center, d)) center = disc;
+  }
   let path = cave.entries[d.reel.attached ?? d.route] || cave.entries[0];
-  let near = nearestPoint(path, d);
+  let near = nearestPoint(path, center);
   for (const candidate of cave.paths) {
     if (candidate === path) continue;
-    const point = nearestPoint(candidate, d);
+    const point = nearestPoint(candidate, center);
     if (point.distance < near.distance) {
       path = candidate;
       near = point;
     }
   }
+  const projection = nearestPoint(path, d);
+  if (insideDisc(center, projection)) near = projection;
   const route = path.filter(pt => pt.along < near.along);
   // Every side passage starts at a surveyed or modeled node of the first entry.
   if (!cave.entries.includes(path)) {

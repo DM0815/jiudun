@@ -314,6 +314,20 @@ test('逐洞核查剖面、线轮二次固定、接线存档、循线返航与�
   }
 });
 
+test('Vrbnik 洞口返程不能穿墙绕到相邻竖井', () => {
+  const site = sites.find(s => s.name === 'Grotte Vrbnik');
+  const p = profile(site);
+  const d = startDive(site, []);
+  d.x = -12;
+  d.y = 11;
+  assert.ok(inWater(p.cave, d));
+  assert.equal(inWater(p.cave, { x: -15, y: d.y }), false);
+  assert.equal(returnGas(p, d), 1);
+  d.x = -23;
+  assert.ok(inWater(p.cave, d));
+  assert.equal(returnGas(p, d), 10);
+});
+
 test('达哈卜调查点返程须先下潜穿过 59 米拱门', () => {
   const site = sites.find(s => s.name === '达哈卜蓝洞');
   const p = profile(site);
