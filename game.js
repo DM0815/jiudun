@@ -1,0 +1,353 @@
+const icons = {
+  mask: 'M2 9Q2 6 6 6h12q4 0 4 3v5q0 4-4 4h-2q-2 0-3-3l-1-2-1 2q-1 3-3 3H6q-4 0-4-4z M6 10h3 M15 10h3',
+  globe: 'M21.5 12A9.5 9.5 0 1 1 2.5 12a9.5 9.5 0 1 1 19 0M2.5 12h19M12 2.5q-9 9.5 0 19 9-9.5 0-19',
+  book: 'M5 3h15v18H5q-2 0-2-2V5q0-2 2-2M3 19q0-2 2-2h15M8 3v14M12 7h4',
+  right: 'm9 5 7 7-7 7', left: 'm15 5-7 7 7 7', back: 'M20 12H4m7-7-7 7 7 7',
+  volume: 'M3 9h4l5-5v16l-5-5H3zM16 9q3 3 0 6M19 5q6 7 0 14',
+  mute: 'M3 9h4l5-5v16l-5-5H3zM16 10l5 5m0-5-5 5',
+  full: 'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',
+  pin: 'M12 22S4 14 4 9a8 8 0 0 1 16 0c0 5-8 13-8 13M15 9a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
+  check: 'M4 12l5 5L20 6', plus: 'M5 12h14M12 5v14', minus: 'M5 12h14',
+  camera: 'M3 7h4l2-3h6l2 3h4v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
+  reset: 'M4 10A8 8 0 1 1 5 17M4 4v6h6',
+  flag: 'M5 21V4q3-2 7 0t7 0v10q-3 2-7 0t-7 0',
+};
+const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[name]}"/></svg>`;
+const $ = selector => document.querySelector(selector);
+const escapeText = value => String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const main = $('main');
+const appKey = 'deep-blue-v1';
+let state;
+try { state = JSON.parse(localStorage.getItem(appKey)); } catch {}
+state ||= { logs: [], done: {}, sound: true };
+let site = lookup.get(state.site) || featured[0];
+let gear = ['tank', 'lamp', 'reel'];
+let dive = state.dive;
+if (dive && !lookup.has(dive.siteId)) dive = null;
+let chart, toastTimer;
+function notify(message) {
+  $('#notice').textContent = message;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('#notice').textContent = '', 3200);
+}
+function save() {
+  state.site = site.id;
+  state.dive = dive;
+  try { localStorage.setItem(appKey, JSON.stringify(state)); }
+  catch { notify('浏览器禁止存储，进度仅在本次打开时保留'); }
+}
+
+const button = (id, label, symbol, type = '') => `<button class="${type}" data-do="${id}" title="${label}" aria-label="${label}">${icon(symbol)}</button>`;
+const cta = (id, label) => `<button class="gold cta" data-do="${id}">${label}${icon('right')}</button>`;
+const modes = ['','舒缓','挑战','硬核'];
+function frame(page, background, title = '') {
+  chart?.destroy();
+  chart = null;
+  document.body.className = page;
+  $('#backdrop').style.backgroundImage = background ? 'url("assets/' + background + '.webp")' : '';
+  $('header').innerHTML = `${title ? `<button data-do="back" class="back">${icon('back')}${title}</button>` : ''}
+    <nav>${button('sound',state.sound ? '关闭音效' : '开启音效',state.sound ? 'volume' : 'mute')}
+      ${document.fullscreenEnabled ? button('fullscreen','切换全屏','full') : ''}</nav>`;
+  main.scrollTop = 0;
+}
+
+function home() {
+  frame('home', profile(site).jiudun ? 'cover' : scene(site));
+  const menu = (id, label, glyph, primary = '') => `<button data-do="${id}" class="menu ${primary}">${icon(glyph)}${label}${icon('right')}</button>`;
+  main.innerHTML = `
+    <div class="hero">
+      <h1><img src="assets/title.webp" alt="深潜禁区"></h1>
+      <div class="subtitle">全球潜水模拟器</div>
+      <div class="menus">
+        ${menu(dive ? 'resume' : 'prep', dive ? '继续潜水' : '开始探索', 'mask', 'gold')}
+        ${menu('atlas', '世界地图', 'globe')}
+        ${menu('log', '潜水日志', 'book')}
+      </div>
+    </div>
+    <div class="ruler" aria-hidden="true">${Array.from({length: 31}, (_, i) => `<i>${i % 5 ? '' : i * 2}</i>`).join('')}</div>
+    <footer><small>游戏模拟 · 请勿用于真实潜水</small>
+      <div class="location">
+        ${button('prevSite','上一站','left')}
+        <button data-do="atlas">${icon('pin')}${site.region} · ${escapeText(site.name)}</button>
+        ${button('nextSite','下一站','right')}
+      </div>
+    </footer>`;
+}
+
+const filters = { query: '', kind: '', country: '', scope: '' };
+let page = 0, matches;
+const pageSize = 30;
+function atlas() {
+  frame('atlas', null, '世界地图');
+  const options = (map, key) => Object.entries(map).map(([v,t]) =>
+    `<option value="${v}" ${filters[key]===v?'selected':''}>${t}</option>`).join('');
+  const countries = [...new Set(sites.map(s => s.country).filter(Boolean))].sort((a,b)=>countryName(a).localeCompare(countryName(b),'zh'));
+  main.innerHTML = `<section class="world">
+    <aside>
+      <input id="query" type="search" placeholder="搜索潜点、国家或地区" aria-label="搜索潜点" value="${escapeText(filters.query)}">
+      <div class="filter">
+        <select id="country" aria-label="国家或地区"><option value="">全球</option>${options(Object.fromEntries(countries.map(c=>[c,countryName(c)])),'country')}</select>
+        <select id="kind" aria-label="地形"><option value="">全部地形</option>${options(Object.fromEntries(Object.entries(environments).map(([k,v])=>[k,v.label])),'kind')}</select>
+        <select id="scope" aria-label="探索进度"><option value="">全部</option>${options({special:'精选',done:'已拍摄',todo:'待探索'},'scope')}</select>
+      </div>
+      <div id="total"></div><div id="list"></div><div id="pages"></div>
+    </aside>
+    <div class="ocean">
+      <div class="chart">
+        <canvas id="map" aria-label="世界潜点地图，可拖动缩放，点击选点"></canvas>
+        <div class="zoom">${button('in','放大','plus')}${button('out','缩小','minus')}${button('reset','复位','reset')}</div>
+        <small>© OpenStreetMap contributors · Diver Earth · Wikidata · ODbL · Natural Earth</small>
+      </div>
+      <section id="focus"></section>
+    </div>
+  </section>`;
+  chart = worldChart($('#map'), pickSite);
+  for (const key in filters) {
+    $('#' + key).oninput = e => {
+      filters[key] = e.target.value;
+      filterSites();
+    };
+  }
+  filterSites();
+}
+
+function filterSites() {
+  matches = sites.filter(s =>
+    (!filters.kind || filters.kind === s.kind) &&
+    (!filters.country || filters.country === s.country) &&
+    (!filters.scope || (filters.scope === 'special' ? s.special : !!state.done[s.id] === (filters.scope === 'done'))) &&
+    s.search.includes(filters.query.trim().toLowerCase()));
+  $('#total').innerHTML = `<span>${matches.length.toLocaleString()} 个潜点 · <b>精选 ${matches.filter(s=>s.special).length}</b></span><button data-do="clear">清空筛选</button>`;
+  pickSite(matches.includes(site) ? site : matches[0]);
+}
+
+function pickSite(selected) {
+  if (selected) site = selected;
+  page = Math.max(0, Math.floor(matches.indexOf(selected) / pageSize));
+  showList();
+  chart.update(matches, selected);
+  if (!selected) {
+    $('#focus').innerHTML = '<p>没有匹配的潜点，请调整筛选条件。</p>';
+    return;
+  }
+  const p = profile(site);
+  $('#focus').innerHTML = `<img alt="" src="assets/${scene(site)}.webp"><div>
+    <b>${site.region} · ${p.label} · ${modes[p.risk]}</b>
+    <h2>${escapeText(site.name)}</h2>
+    <p>${site.intro || p.intro}</p>
+    ${site.url ? `<a href="${escapeText(site.url)}" target="_blank" rel="noopener noreferrer">潜点资料 ↗</a>` : '<small>模拟路线</small>'}
+    </div>${cta('prep','准备下潜')}`;
+}
+
+function showList() {
+  const max = Math.ceil(matches.length / pageSize);
+  $('#list').innerHTML = matches.slice(page*pageSize, (page+1)*pageSize).map((s,i) =>
+    `<button class="row ${s === site ? 'selected' : ''}" data-do="pick" data-index="${page*pageSize+i}">
+      <span>${escapeText(s.name)}<small>${s.region} · ${environments[s.kind].label}</small></span>
+      ${state.done[s.id] ? icon('check') : s.special ? icon('flag') : icon('right')}</button>`).join('');
+  $('#list').scrollTop = 0;
+  const current = $('.selected');
+  if (current) $('#list').scrollTop = current.offsetTop - $('#list').clientHeight / 2;
+  $('#pages').innerHTML = max ? `<button data-do="prev" ${page?'':'disabled'}>上页</button>${page+1} / ${max}<button data-do="next" ${page+1<max?'':'disabled'}>下页</button>` : '';
+}
+
+function prep() {
+  const p = profile(site);
+  frame('prep', scene(site), '潜前准备');
+  const burden = loadout(gear);
+  main.innerHTML = `<section class="panel">
+    <b>${site.region} · ${p.label} · ${modes[p.risk]}</b>
+    <h2>${escapeText(site.name)}</h2>
+    <p>${site.intro || p.intro}</p>
+    <div class="objective">${icon('camera')}拍摄${p.target}，安全返航</div>
+    <p>预计深度 ${p.depth} m　水流 ${p.flow > 3 ? '强' : '缓'}　${p.cold > 8 ? '极寒' : p.dark > 8 ? '低光' : '常温'}</p>
+    <div class="divider"><strong>附加装备</strong><span class="${burden.valid?'':'danger'}">¥ ${burden.cost} / 1200　${burden.weight} / 9 kg</span></div>
+    <div class="kits">${Object.entries(equipment).map(([id,item]) =>
+      `<button data-do="gear" data-key="${id}" aria-pressed="${gear.includes(id)}">
+        <strong>${item.name}</strong>${gear.includes(id)?icon('check'):icon('plus')}
+        <small>¥ ${item.cost}　${item.weight} kg</small><span>${item.effect}</span></button>`).join('')}</div>
+    <p class="${burden.valid?'':'danger'}">${burden.valid ? '超过 6 kg 后，每段额外耗气 ' + burden.drag + ' 点。' : '超出预算或载重，请卸下部分装备。'}${dive?' 新下潜会替换上次进度。':''}</p>
+    <div class="buttons"><button data-do="atlas">${icon('globe')}更换潜点</button>
+    <button class="gold" data-do="start" ${burden.valid?'':'disabled'}>${dive?'重新下潜':'开始下潜'}${icon('right')}</button></div>
+  </section>`;
+}
+
+function story(p, d) {
+  if (d.event) return encounter(p, d).story;
+  if (d.returning) return d.step === 1 ? '头顶传来水面的声音。再走一段，就能把记录带回去。' : '沿来路折返，留意剩余气量和照明。';
+  switch (d.step) {
+    case 0: return '本次任务是拍摄' + p.target + '。选择行动才会消耗资源，任一指标归零即挑战失败。';
+    case 1: return p.routes[0] + '耗时更久。' + p.routes[1] + '可以抄近路，但会消耗镇定，缺少线轮还会遭遇返航障碍。';
+    case 2: return d.route === 1 && !d.gear.includes('reel') ? '你走了捷径。返程将要多处理一次障碍。' : '前方就是' + p.junction + '。潜伴打出继续前进的手势。';
+    case 3: return '已经接近' + p.target + '。返航也要逐段消耗资源，是否继续？';
+    case 4:
+      if (d.extra) return '额外任务完成。把资料带回水面，才能计入日志。';
+      if (d.photo) return p.jiudun ? '快门落下，岩缝里还有一盏橙灯。是上次考察遗留的记录仪。' : '照片已经存入相机。现在有机会测绘周围的全景，但要消耗更多资源。';
+      return p.target + '出现在眼前。调整相机，还是直接撤离？';
+  }
+}
+
+function routeDiagram(p, d) {
+  const cx = 135;
+  const at = step => 22 + 214 * p.levels[step];
+  const goal = cx + p.drift;
+  const left = cx - 59 + p.drift, right = cx + 59 + p.drift;
+  const path = (points, active) => `<polyline points="${points}" stroke="${active ? '#ffca54' : '#668c9b'}" stroke-width="2" fill="none"/>`;
+  const node = (x, step, selected, text, below = false) => {
+    const y = at(step);
+    const here = selected && d.step === step;
+    return `<circle cx="${x}" cy="${y}" r="5" fill="${here ? '#ffca54' : '#c2ebf0'}"/>
+      ${here ? `<circle cx="${x}" cy="${y}" r="10" fill="none" stroke="#ffca54"/>` : ''}
+      <text x="${x}" y="${y + (below ? 23 : -12)}" text-anchor="middle" fill="currentColor">${text}</text>`;
+  };
+  const sideX = p.branch === 2 && d.route !== 1 ? 16 : 254;
+  const origin = p.branch === 2 ? (d.route === 1 ? right : left) : p.branch === 1 ? cx : goal;
+  const side = at(p.branch) - 15;
+  return `<svg class="diagram" viewBox="0 0 270 272" aria-label="模拟路线剖面">
+    ${path(cx + ',22 ' + cx + ',' + at(1), d.step >= 1)}
+    ${[left,right].map((x,i)=>path(`${cx},${at(1)} ${x},${at(2)} ${goal},${at(3)}`, d.route === i)).join('')}
+    ${path(`${goal},${at(3)} ${goal},236`, d.peak === p.depth)}
+    <g stroke-dasharray="4 4">${path(`${origin},${at(p.branch)} ${sideX},${side}`,d.survey)}</g>
+    <rect x="${sideX-4}" y="${side-4}" width="8" height="8" fill="${d.survey?'#ffca54':'#80e7e5'}"/>
+    ${node(cx,0,true,'水面')}${node(cx,1,true,'')}
+    ${node(left,2,!d.route,p.routes[0])}${node(right,2,d.route===1,p.routes[1])}
+    ${node(goal,3,true,p.junction,true)}${node(goal,4,true,p.goal,true)}
+  </svg>`;
+}
+
+function diveScreen() {
+  const d = dive;
+  const p = profile(site);
+  frame('dive', scene(site, d), '保存并返回');
+  const gas = returnGas(p, d);
+  main.innerHTML = `<section class="hud">${Object.entries(stats).map(([k,label]) => {
+    const pct = d[k] / (k === 'gas' ? d.maxGas : k === 'light' ? d.maxLight : 100) * 100;
+    return `<div class="${pct <= 25 ? 'danger' : ''}">${label} <strong>${d[k]}</strong><div class="meter"><i style="width:${pct}%"></i></div></div>`;
+  }).join('')}</section>
+  <section class="telemetry">
+    <strong>${depthAt(p,d.step)} <small>m</small></strong>
+    <span>${d.minutes} 分钟</span>
+    <span class="${d.gas <= gas+10?'danger':''}">返程基础耗气 ${gas}</span>
+    ${routeDiagram(p,d)}
+  </section>
+  <section class="decisions">
+    <b>${escapeText(site.name)}　/　${d.returning?'返航':'探索'}　${d.photo?'已拍摄':'目标 · '+p.target}</b>
+    <h2>${d.event ? '突发状况' : stageName(p,d)}</h2>
+    <p>${story(p,d)}</p>
+    <div class="choices">${actions(p,d).map((a,i)=>{
+      const costs = Object.entries(stats).filter(([k])=>a.cost[k]).map(([k,label])=>
+        label + (a.cost[k] > 0 ? ' −' : ' +') + Math.abs(a.cost[k])).join('　');
+      const fatal = Object.keys(stats).some(k => a.cost[k] >= d[k]);
+      return `<button data-do="act" data-index="${i}" class="${fatal?'fatal':''}">
+        <strong>${a.label}</strong> <em>${fatal?'将失败':a.hint || ''}</em>
+        <small>${costs}</small>${icon('right')}</button>`;
+    }).join('')}</div>
+  </section>`;
+}
+
+function finish() {
+  const d = dive;
+  const ok = d.ended === '安全出水';
+  const success = ok && d.photo;
+  const record = { siteId: d.siteId, result: success ? '任务完成' : ok ? '提前撤回' : d.ended,
+    minutes: d.minutes, peak: d.peak, points: score(d), history: d.history };
+  state.logs.unshift(record);
+  state.logs.length = Math.min(state.logs.length, 100);
+  if (success) state.done[site.id] = Math.max(record.points, state.done[site.id] || 0);
+  dive = null;
+  save();
+  frame('result', scene(site, ok ? null : d), '主菜单');
+  main.innerHTML = `<section class="panel">
+    <b>${escapeText(site.name)} · ${record.points} 分</b>
+    <h2>${record.result}</h2>
+    <p>${success ? '成功带回影像 · ' + profile(site).target + (d.extra ? '，额外任务完成。' : '。') : ok ? '平安出水，摄影任务留待下次。' : '未能返回水面，本次记录遗失。最后一次行动为“'+d.history.at(-1)+'”。'}</p>
+    <div class="objective">最深 ${d.peak} m　用时 ${d.minutes} 分钟　剩余气量 ${d.gas}</div>
+    <p>${d.history.join(' → ')}</p>
+    <div class="buttons"><button data-do="prep">再次挑战</button>${cta('atlas','探索世界')}</div>
+  </section>`;
+}
+
+function logbook() {
+  frame('log','cover','潜水日志');
+  const solved = Object.keys(state.done).length;
+  main.innerHTML = `<section class="panel"><b>已完成 ${solved} / ${sites.length}　精选 ${featured.filter(s=>state.done[s.id]).length} / ${featured.length}</b>
+    <h2>潜水日志</h2>
+    ${!state.logs.length?'<p>完成第一次潜水后，在这里查看航迹与得分。</p>':''}
+    ${state.logs.map(row=>`<details>
+      <summary>${escapeText(lookup.get(row.siteId)?.name || '未知潜点')} · ${row.result}<small>${row.peak} m　${row.minutes} 分钟　${row.points} 分</small></summary>
+      <p>${row.history.map(escapeText).join(' → ')}</p></details>`).join('')}
+    ${cta('atlas','探索世界')}</section>`;
+}
+
+function back() {
+  if (document.body.className === 'prep') atlas();
+  else { save(); home(); }
+}
+document.addEventListener('click', async event => {
+  const control = event.target.closest('button[data-do]');
+  if (!control) return;
+  const { do: action, key, index } = control.dataset;
+  if (action === 'sound') state.sound = !state.sound;
+  playSound(state.sound);
+  switch (action) {
+    case 'back': back(); break;
+    case 'sound':
+      control.innerHTML = icon(state.sound?'volume':'mute');
+      control.ariaLabel = control.title = state.sound?'关闭音效':'开启音效';
+      save();
+      break;
+    case 'fullscreen':
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await document.documentElement.requestFullscreen();
+      } catch { notify('当前窗口无法切换全屏'); }
+      break;
+    case 'prevSite':
+    case 'nextSite': {
+      const idx = featured.indexOf(site);
+      site = featured[(Math.max(idx,0) + (action==='prevSite'?-1:1) + featured.length) % featured.length];
+      save();
+      home();
+      break;
+    }
+    case 'atlas': atlas(); break;
+    case 'prev': page--; showList(); break;
+    case 'next': page++; showList(); break;
+    case 'pick': pickSite(matches[index]); break;
+    case 'clear':
+      for (const k in filters) filters[k] = '';
+      atlas();
+      break;
+    case 'in': chart.magnify(2); break;
+    case 'out': chart.magnify(.5); break;
+    case 'reset': chart.reset(); break;
+    case 'log': logbook(); break;
+    case 'prep': save(); prep(); break;
+    case 'gear': {
+      const offset = main.scrollTop;
+      gear = gear.includes(key) ? gear.filter(k=>k!==key) : [...gear,key];
+      prep();
+      main.scrollTop = offset;
+      break;
+    }
+    case 'start':
+      dive = startDive(site,gear);
+      save();
+      diveScreen();
+      break;
+    case 'resume':
+      site = lookup.get(dive.siteId);
+      gear = [...dive.gear];
+      diveScreen();
+      break;
+    case 'act':
+      takeAction(profile(site), dive, +index);
+      if (dive.ended) finish();
+      else { save(); diveScreen(); }
+      break;
+  }
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !document.fullscreenElement && document.body.className !== 'home') back();
+});
+home();
